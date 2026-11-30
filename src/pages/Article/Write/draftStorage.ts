@@ -22,6 +22,26 @@ export function currentDraft(keys: DraftKeys | null) {
   return { metadata: defaults, body: '' };
 }
 
+export function clearCurrentDraft(keys: DraftKeys) {
+  localStorage.removeItem(keys.metadata);
+  localStorage.removeItem(keys.body);
+}
+
+export function hasUnconfirmedDraft(keys: DraftKeys | null) {
+  try { return Boolean(keys && localStorage.getItem(keys.metadata + ':unconfirmed')); } catch { return false; }
+}
+
+export function recordUnconfirmedDraft(keys: DraftKeys | null, unconfirmed: boolean) {
+  if (!keys) return;
+  const key = keys.metadata + ':unconfirmed';
+  try {
+    if (unconfirmed) localStorage.setItem(key, '1');
+    else localStorage.removeItem(key);
+  } catch {
+    // The open editor still tracks an uncertain request when storage is unavailable.
+  }
+}
+
 export function hasLegacyDraft(keys: DraftKeys | null) {
   if (!keys) return false;
   try {

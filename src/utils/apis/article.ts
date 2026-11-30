@@ -129,7 +129,7 @@ export class ArticleApi {
         return axios.post('articles/batch', params);
     }
     static create(params: articleRequest, expectedAccount?: string) {
-        return axios.post('articles', params, { expectedAccount });
+        return axios.post<any, article>('articles', params, { expectedAccount });
     }
     static get(id: number) {
         return axios.get(`/articles/${id}`);
@@ -145,7 +145,7 @@ export class ArticleApi {
     }
     static patch(id: number, params: articleRequest, expectedAccount?: string) {
         ArticleApi._set_param_default(params)
-        return axios.patch(`/articles/${id}`, params, { expectedAccount });
+        return axios.patch<any, article>(`/articles/${id}`, params, { expectedAccount });
     }
     static revisions(id: number): Promise<articleRevision[]> {
         return axios.get<any, articleRevision[]>(`/articles/${id}/revisions`);

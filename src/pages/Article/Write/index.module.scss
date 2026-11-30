@@ -55,6 +55,28 @@
   line-height: 1.75;
   resize: vertical;
 }
+.articleOptions {
+  margin-top: 16px;
+
+  > summary {
+    padding: 12px 14px;
+    border: 1px solid var(--admin-border);
+    border-radius: 10px;
+    background: var(--admin-panel);
+    color: var(--admin-text);
+    cursor: pointer;
+    font-weight: 600;
+  }
+  > summary:focus-visible {
+    outline: 2px solid var(--admin-primary);
+    outline-offset: 2px;
+  }
+}
+.slugLabel {
+  display: block;
+  margin: 14px 0 6px;
+  color: var(--admin-text);
+}
 .summarySection {
   display: grid;
   gap: 10px;
@@ -120,6 +142,8 @@
 }
 .primaryActions {
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   justify-content: flex-end;
   gap: 8px;
   margin-bottom: 12px;
