@@ -36,6 +36,7 @@ describe('Login', () => {
     render(<Login />);
 
     await waitFor(() => expect(redirectToSetup).toHaveBeenCalledTimes(1));
+    expect(screen.queryByText('login-box')).not.toBeInTheDocument();
   });
 
   test('shows a retry action when setup status fails', async () => {

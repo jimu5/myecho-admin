@@ -1,14 +1,18 @@
 @use './base.scss' as *;
 
 .trans {
-  transition: all 0.3s !important;
+  transition-property: background-color, border-color, color, opacity, translate;
+  transition-duration: var(--admin-motion-fast);
+  transition-timing-function: var(--admin-motion-ease);
 }
 
 .hover {
   @extend .trans;
 }
-.hover:hover {
-  background-color: $hoverColor !important;
+@media (hover: hover) {
+  .hover:hover:not(:disabled) {
+    background-color: $hoverColor;
+  }
 }
 
 .btnBase {
@@ -20,6 +24,16 @@
   background-color: var(--admin-primary-soft);
   border: 1px solid var(--admin-primary);
   @extend .hover;
+
+  &:active:enabled {
+    background-color: $hoverColor;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    &:active:enabled {
+      translate: 0 1px;
+    }
+  }
 }
 
 .tagBase {

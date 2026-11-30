@@ -5,6 +5,7 @@ module.exports = {
   testMatch: ['<rootDir>/src/**/*.(test|spec).(js|jsx|ts|tsx)'],
   moduleFileExtensions: ['ts', 'tsx', 'js', 'jsx', 'json'],
   moduleNameMapper: {
+    '^antd/es/locale/zh_CN$': 'antd/lib/locale/zh_CN',
     '^@/(.*)$': '<rootDir>/src/$1',
     '\\.(css|less|scss|sass)$': 'identity-obj-proxy',
     '\\.(bmp|gif|jpg|jpeg|png|svg|ico|webp)$': '<rootDir>/test/fileMock.js',

@@ -1,11 +1,13 @@
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor } from '@testing-library/react';
+import { renderThemeForm as render } from './renderThemeForm.test-util';
 
 import ModalCreate from './modalCreate';
 import { ThemeApi } from '@/utils/apis/theme';
 
 const mockValidateFields = jest.fn();
 const mockResetFields = jest.fn();
+const mockIsFieldsTouched = jest.fn();
 
 jest.mock('@/utils/apis/theme', () => ({
   getThemeErrorMessage: (error: any) => error?.msg || error?.message || '未知错误',
@@ -15,18 +17,18 @@ jest.mock('@/utils/apis/theme', () => ({
 }), { virtual: true });
 
 jest.mock('antd', () => ({
-  Modal: ({ open, onOk, onCancel, children }: any) =>
+  Modal: ({ open, onOk, onCancel, children, okText }: any) =>
     open ? (
       <div>
-        <button onClick={onOk}>ok</button>
-        <button onClick={onCancel}>cancel</button>
+        <button onClick={onOk}>{okText === '放弃修改' ? okText : 'ok'}</button>
+        <button onClick={onCancel}>{okText === '放弃修改' ? '继续编辑' : 'cancel'}</button>
         {children}
       </div>
     ) : null,
   Form: Object.assign(
     ({ children }: any) => <form>{children}</form>,
     {
-      useForm: () => [{ validateFields: mockValidateFields, resetFields: mockResetFields }],
+      useForm: () => [{ validateFields: mockValidateFields, resetFields: mockResetFields, isFieldsTouched: mockIsFieldsTouched }],
       Item: ({ children, label }: any) => (
         <label>
           {label}
@@ -51,6 +53,7 @@ jest.mock('antd', () => ({
 describe('Theme modalCreate', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockIsFieldsTouched.mockReturnValue(false);
     mockValidateFields.mockResolvedValue({
       name: 'clean',
       display_name: 'Clean',
@@ -96,5 +99,32 @@ describe('Theme modalCreate', () => {
     fireEvent.click(screen.getByText('cancel'));
     expect(setOpen).toHaveBeenCalledWith(false);
     expect(mockResetFields).toHaveBeenCalled();
+  });
+
+  test('retains a partially entered theme when dismissing unless discard is confirmed', () => {
+    mockIsFieldsTouched.mockReturnValue(true);
+    const setOpen = jest.fn();
+    render(<ModalCreate open setOpen={setOpen} okCallBack={jest.fn()} />);
+    fireEvent.click(screen.getByText('cancel'));
+    expect(setOpen).not.toHaveBeenCalled();
+    expect(mockResetFields).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '放弃修改' }));
+    expect(setOpen).toHaveBeenCalledWith(false);
+    expect(mockResetFields).toHaveBeenCalled();
+  });
+
+  test('guards Back and tab reload while a new theme has unsaved fields', async () => {
+    mockIsFieldsTouched.mockReturnValue(true);
+    const { router } = render(<ModalCreate open setOpen={jest.fn()} okCallBack={jest.fn()} />);
+    const event = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(true);
+    await act(() => router.navigate(-1));
+    fireEvent.click(screen.getByRole('button', { name: '继续编辑' }));
+    expect(router.state.location.pathname).toBe('/theme');
+    expect(mockResetFields).not.toHaveBeenCalled();
+    await act(() => router.navigate('/list'));
+    fireEvent.click(screen.getByRole('button', { name: '放弃修改' }));
+    expect(await screen.findByRole('heading', { name: '内容列表' })).toBeVisible();
   });
 });

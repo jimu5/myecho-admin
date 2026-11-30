@@ -19,6 +19,8 @@ jest.mock('antd/lib/layout/layout', () => ({
 }));
 
 jest.mock('react-router-dom', () => ({
+  ...jest.requireActual('react-router-dom'),
+  useLocation: () => ({ pathname: '/admin' }),
   useRoutes: (routes: any) => {
     mockRouteCalls.push(routes);
     return <div>route-view</div>;
@@ -50,6 +52,7 @@ describe('layout components', () => {
       'theme',
       'static-pages',
       'profile',
+      '*',
     ]);
   });
 

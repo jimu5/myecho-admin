@@ -3,6 +3,12 @@ import { notification } from "antd";
 import { baseApiUrl } from "@/utils/config";
 import { redirectToLogin } from "@/utils/navigation";
 
+declare module 'axios' {
+  interface AxiosRequestConfig {
+    expectedAccount?: string;
+  }
+}
+
 const instance = axios.create({
   baseURL: baseApiUrl,
   timeout: 10000,
@@ -17,10 +23,15 @@ interface ApiEnvelope<T = any> {
 
 const AUTH_ERROR_CODES = new Set([4011, 4033]);
 
-export const getCurrentUser = () => JSON.parse(localStorage.getItem('user') || '{}');
+export const getCurrentUser = () => {
+  try {
+    return JSON.parse(localStorage.getItem('user') || '{}') || {};
+  } catch {
+    return {};
+  }
+};
 
-export const getAuthHeaders = (): Record<string, string> => {
-  const user = getCurrentUser();
+export const getAuthHeaders = (user = getCurrentUser()): Record<string, string> => {
   if (user.token) {
     return { Authorization: `token ${user.token}` };
   }
@@ -30,11 +41,12 @@ export const getAuthHeaders = (): Record<string, string> => {
 // 全局拦截器
 instance.interceptors.request.use(
   function (config) {
-    // Do something before request is sent
-    // 设置请求的 token 等等
-    // config.headers["authorization"] = "Bearer " + getToken();
-    if (config && config.headers) {
-      Object.assign(config.headers, getAuthHeaders());
+    const user = getCurrentUser();
+    if (config.expectedAccount !== undefined && (!user.token || user.name !== config.expectedAccount)) {
+      throw new axios.CanceledError('登录账号已变化，操作尚未提交');
+    }
+    if (config.headers) {
+      Object.assign(config.headers, getAuthHeaders(user));
     }
     return config;
   },
@@ -51,11 +63,8 @@ instance.interceptors.response.use(
     const payload = response.data;
     if (isApiEnvelope(payload)) {
       if (payload.code !== 0) {
-        handleAuthFailure(payload.code);
-        notification.error({
-          message: '错误代码: ' + payload.code,
-          description: payload.msg,
-        });
+        handleAuthFailure(payload.code, undefined, response.config?.expectedAccount);
+        showRequestError(payload.msg || '请求未完成，请重试', response.config?.url);
         return Promise.reject(payload);
       }
       if (payload.meta && Object.keys(payload.meta).length > 0) {
@@ -66,17 +75,29 @@ instance.interceptors.response.use(
     return payload;
   },
   function (error) {
-    // Any status codes that falls outside the range of 2xx cause this function to trigger
-    // Do something with response error
+    if (axios.isCancel(error)) return Promise.reject(error);
     const responseData = error.response?.data || {};
-    handleAuthFailure(getResponseCode(responseData), error.response?.status);
-    notification.error({
-      message: '错误代码: ' + (responseData.code || responseData.Code || error.response?.status || 'NETWORK'),
-      description: responseData.msg || responseData.Msg || error.message,
-    });
+    handleAuthFailure(getResponseCode(responseData), error.response?.status, error.config?.expectedAccount);
+    let msg = responseData.msg || responseData.Msg || '请求未完成，请重试';
+    if (!error.response) {
+      const writeRequest = ['post', 'put', 'patch', 'delete'].includes(error.config?.method);
+      msg = writeRequest
+        ? '未收到服务器确认，请先核对操作结果'
+        : error.code === 'ECONNABORTED' ? '请求超时，请稍后重试' : '无法连接服务器，请检查网络后重试';
+    } else if (error.response.status >= 500) {
+      msg = '服务器暂时无法处理请求，请稍后重试';
+    }
+    error.msg = msg;
+    showRequestError(msg, error.config?.url);
     return Promise.reject(error);
   }
 );
+
+function showRequestError(message: string, url?: string) {
+  // Login and setup already display the error next to the form.
+  if (url === '/login' || url === '/setup' || url === '/setup/status') return;
+  notification.error({ key: message, message });
+}
 
 function isApiEnvelope(payload: any): payload is ApiEnvelope {
   return payload
@@ -98,10 +119,11 @@ function getResponseCode(payload: any): number | undefined {
   return undefined;
 }
 
-function handleAuthFailure(code?: number, status?: number) {
+function handleAuthFailure(code?: number, status?: number, expectedAccount?: string) {
   if (status !== 401 && (code === undefined || !AUTH_ERROR_CODES.has(code))) {
     return;
   }
+  if (expectedAccount !== undefined && getCurrentUser().name !== expectedAccount) return;
   localStorage.removeItem('user');
   if (window.location.pathname !== '/admin/login') {
     redirectToLogin();

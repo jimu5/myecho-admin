@@ -66,6 +66,9 @@
     color: $textColor;
     box-shadow: none;
     resize: vertical;
+    transition-property: background-color, border-color, box-shadow;
+    transition-duration: var(--admin-motion-fast);
+    transition-timing-function: var(--admin-motion-ease);
   }
   input:focus,
   textarea:focus {
@@ -140,20 +143,32 @@
   box-shadow: 0 8px 18px rgba(15, 118, 110, 0.16);
   font-size: 15px;
   font-weight: 750;
-  transition: background-color 0.2s ease, box-shadow 0.2s ease, transform 0.2s ease;
+  transition-property: background-color, box-shadow, translate, opacity;
+  transition-duration: var(--admin-motion-fast);
+  transition-timing-function: var(--admin-motion-ease);
 }
 
-.loginBtn:hover,
-.loginBtn:focus-visible {
+.loginBtn:focus-visible,
+.loginBtn:active:enabled {
   background: #0b5d55;
   box-shadow: 0 10px 22px rgba(15, 118, 110, 0.2);
-  transform: translateY(-1px);
+}
+
+@media (hover: hover) {
+  .loginBtn:hover:enabled {
+    background: #0b5d55;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .loginBtn:active:enabled {
+    translate: 0 1px;
+  }
 }
 
 .loginBtn:disabled {
   cursor: wait;
   opacity: 0.72;
-  transform: none;
 }
 
 .loginHint {

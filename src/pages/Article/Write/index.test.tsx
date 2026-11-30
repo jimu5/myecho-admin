@@ -1,37 +1,36 @@
 import React from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { createMemoryRouter, RouterProvider, useRoutes } from 'react-router-dom';
+import { runInThisContext } from 'node:vm';
+import { LogoutGuardContext, type ConfirmLogout } from '@/components/Main/logoutGuard';
 
-const mockNavigate = jest.fn();
+// jsdom omits fetch globals. The data router uses Request for all navigation.
+globalThis.Request ??= runInThisContext('Request');
+
 const mockInsertValue = jest.fn();
 const mockSetTheme = jest.fn();
+const draftBodyKey = 'vditorvditor:writer';
+let mockRichText = '';
+let mockDeferEditor = false;
+let mockReady: () => void;
+let mockLeaveAfterClose: (() => void) | undefined;
 let mockParams: { id?: string } = {};
-
-jest.mock('react-router-dom', () => ({
-  useNavigate: () => mockNavigate,
-  useParams: () => mockParams,
-}));
 
 jest.mock('ahooks', () => ({
   useSafeState: jest.requireActual('react').useState,
-  useLocalStorageState: (_key: string, options: any) => jest.requireActual('react').useState({
-    title: '',
-    tags: [],
-    category_uid: null,
-    is_allow_comment: false,
-    post_time: undefined,
-    ...options.defaultValue,
-  }),
 }));
 
 jest.mock('vditor', () => {
   function MockVditor(this: any, _id: string, options: any) {
-    this.setValue = jest.fn();
-    this.getValue = jest.fn(() => 'Editor content');
+    this.setValue = (text: string) => { mockRichText = text; };
+    this.getValue = () => mockRichText;
     this.getHTML = jest.fn(() => '<p>Editor content</p>');
     this.insertValue = mockInsertValue;
     this.setTheme = mockSetTheme;
+    this.focus = jest.fn();
     this.destroy = jest.fn();
-    Promise.resolve().then(() => options?.after?.());
+    mockReady = () => options.after();
+    if (!mockDeferEditor) Promise.resolve().then(mockReady);
   }
 
   MockVditor.default = MockVditor;
@@ -73,37 +72,37 @@ jest.mock('@/utils/apis/article', () => ({
     revisions: jest.fn(),
     restoreRevision: jest.fn(),
   },
-}), { virtual: true });
+}));
 
 jest.mock('@/utils/apis/tag', () => ({
   TagApi: {
     getList: jest.fn(),
   },
-}), { virtual: true });
+}));
 
 jest.mock('@/utils/apis/category', () => ({
   CategoryApi: {
     getArticleList: jest.fn(),
   },
-}), { virtual: true });
+}));
 
 jest.mock('@/utils/apis/mos', () => ({
   MosAPI: {
     getList: jest.fn(),
   },
-}), { virtual: true });
+}));
 
 jest.mock('@/utils/image_tool', () => ({
   isAssetTypeAnImage: jest.fn(),
-}), { virtual: true });
+}));
 
 jest.mock('@/utils/vditorConfg', () => ({
   vditorUploadOptions: {},
-}), { virtual: true });
+}));
 
 jest.mock('@/utils/config', () => ({
   myLocale: { DatePicker: {} },
-}), { virtual: true });
+}));
 
 jest.mock('@ant-design/icons', () => ({
   KeyOutlined: () => <span />,
@@ -115,7 +114,7 @@ jest.mock('@ant-design/icons', () => ({
 }));
 
 jest.mock('antd', () => {
-  const Layout: any = ({ children }: any) => <div>{children}</div>;
+  const Layout: any = ({ children, inert }: any) => <div inert={inert}>{children}</div>;
   Layout.Content = ({ children }: any) => <main>{children}</main>;
   Layout.Sider = ({ children, breakpoint, collapsedWidth }: any) => (
     <aside
@@ -142,7 +141,16 @@ jest.mock('antd', () => {
   );
   Select.Option = ({ children }: any) => <span>{children}</span>;
   const Button = ({ children, onClick, disabled }: any) => <button disabled={disabled} onClick={onClick}>{children}</button>;
-  const Modal: any = ({ children, open }: any) => open ? <div>{children}</div> : null;
+  const Modal: any = ({ children, open, title, onCancel, onOk, okText, cancelText, wrapClassName, afterClose }: any) => {
+    if (wrapClassName === 'article-leave-confirmation') mockLeaveAfterClose = afterClose;
+    return open ? (
+      <div className={'ant-modal-wrap ' + (wrapClassName || '')} role="dialog" aria-label={title}>
+        {children}
+        {okText && <button onClick={onOk}>{okText}</button>}
+        {cancelText && <button onClick={onCancel}>{cancelText}</button>}
+      </div>
+    ) : null;
+  };
   Modal.confirm = jest.fn(({ onOk }: any) => onOk());
   const Input: any = ({ value, onChange, placeholder, 'aria-label': ariaLabel }: any) => (
     <input aria-label={ariaLabel} placeholder={placeholder} value={value} onChange={onChange} />
@@ -213,6 +221,7 @@ jest.mock('antd', () => {
     notification: {
       success: jest.fn(),
       error: jest.fn(),
+      warning: jest.fn(),
     },
   };
 });
@@ -223,7 +232,7 @@ const { CategoryApi } = require('@/utils/apis/category');
 const { isAssetTypeAnImage } = require('@/utils/image_tool');
 const { MosAPI } = require('@/utils/apis/mos');
 const { TagApi } = require('@/utils/apis/tag');
-const { notification } = require('antd');
+const { notification, Modal } = require('antd');
 
 const editArticle = {
   id: 42,
@@ -242,19 +251,33 @@ const editArticle = {
   tags: [{ uid: 'tag-old', name: 'old' }],
 };
 
-const renderArticleWrite = async () => {
-  await act(async () => {
-    render(<ArticleWrite />);
-    await Promise.resolve();
-    await Promise.resolve();
-    await Promise.resolve();
+function ArticleRoutes() {
+  return useRoutes([
+    { path: 'admin/article/write', element: <ArticleWrite />, children: [
+      { path: ':id', element: <ArticleWrite /> },
+    ] },
+    { path: 'admin/article/all', element: <h1>文章列表</h1> },
+    { path: 'admin/login', element: <h1>登录</h1> },
+  ]);
+}
+
+const renderArticleWrite = async (logoutGuard: React.RefObject<ConfirmLogout | null> = { current: null }) => {
+  const path = mockParams.id ? '/admin/article/write/' + mockParams.id : '/admin/article/write';
+  const router = createMemoryRouter([{ path: '*', element: <ArticleRoutes /> }], {
+    initialEntries: ['/admin/article/all', path],
   });
+  await act(async () => {
+    render(<LogoutGuardContext.Provider value={logoutGuard}><RouterProvider router={router} /></LogoutGuardContext.Provider>);
+  });
+  return router;
 };
 
 describe('ArticleWrite', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockParams = {};
+    mockDeferEditor = false;
+    mockRichText = '';
     (ArticleApi.get_no_read as jest.Mock).mockResolvedValue(editArticle);
     (ArticleApi.patch as jest.Mock).mockResolvedValue({});
     (ArticleApi.create as jest.Mock).mockResolvedValue({});
@@ -275,6 +298,7 @@ describe('ArticleWrite', () => {
       { uid: 'cat-child', name: 'Child', father_uid: 'cat-root' },
     ]);
     localStorage.clear();
+    localStorage.setItem('user', JSON.stringify({ name: 'writer', token: 'first' }));
     document.body.innerHTML = '';
   });
 
@@ -320,7 +344,7 @@ describe('ArticleWrite', () => {
     fireEvent.click(screen.getByText('comments off'));
     fireEvent.click(screen.getByText('select tags'));
     fireEvent.click(screen.getByText('select category'));
-    fireEvent.click(screen.getByText('立即发布'));
+    fireEvent.click(screen.getByText('保存更改'));
 
     await waitFor(() => expect(ArticleApi.patch).toHaveBeenCalledWith(
       42,
@@ -339,10 +363,10 @@ describe('ArticleWrite', () => {
         is_allow_comment: true,
         category_uid: 'cat-child',
         tag_uids: ['tag-react', 'tag-ts'],
-      })
+      }), 'writer'
     ));
     expect(notification.success).toHaveBeenCalledWith({ message: '更新成功' });
-    expect(mockNavigate).toHaveBeenCalledWith('/admin/article/all');
+    expect(await screen.findByRole('heading', { name: '文章列表' })).toBeVisible();
   });
 
   test('creates a new article from draft page state when publishing', async () => {
@@ -373,9 +397,9 @@ describe('ArticleWrite', () => {
       category_uid: 'cat-child',
       tag_uids: ['tag-react', 'tag-ts'],
       visibility: 1,
-    })));
+    }), 'writer'));
     expect(notification.success).toHaveBeenCalledWith({ message: '保存成功' });
-    expect(mockNavigate).toHaveBeenCalledWith('/admin/article/all');
+    expect(await screen.findByRole('heading', { name: '文章列表' })).toBeVisible();
   });
 
   test('saves an existing article as draft with status override', async () => {
@@ -384,14 +408,14 @@ describe('ArticleWrite', () => {
     await renderArticleWrite();
 
     await waitFor(() => expect(screen.getByPlaceholderText('添加标题')).toHaveValue('Old title'));
-    fireEvent.click(screen.getByText('保存草稿'));
+    fireEvent.click(screen.getByText('转为草稿'));
 
     await waitFor(() => expect(ArticleApi.patch).toHaveBeenCalledWith(
       42,
       expect.objectContaining({
         status: 4,
         tag_uids: ['tag-old'],
-      })
+      }), 'writer'
     ));
   });
 
@@ -402,13 +426,13 @@ describe('ArticleWrite', () => {
 
     await waitFor(() => expect(screen.getByPlaceholderText('添加标题')).toHaveValue('Old title'));
     fireEvent.click(screen.getByText('清除密码'));
-    fireEvent.click(screen.getByText('立即发布'));
+    fireEvent.click(screen.getByText('保存更改'));
 
     await waitFor(() => expect(ArticleApi.patch).toHaveBeenCalledWith(
       42,
       expect.objectContaining({
         clear_password: true,
-      })
+      }), 'writer'
     ));
   });
 
@@ -421,7 +445,7 @@ describe('ArticleWrite', () => {
     await waitFor(() => expect(ArticleApi.create).toHaveBeenCalledWith(expect.objectContaining({
       title: 'Draft article',
       status: 4,
-    })));
+    }), 'writer'));
   });
 
   test('offers only supported publish statuses for new articles', async () => {
@@ -446,19 +470,20 @@ describe('ArticleWrite', () => {
     fireEvent.click(publish);
 
     expect(ArticleApi.create).toHaveBeenCalledTimes(1);
-    expect(screen.getAllByRole('button', { name: '保存中...' })).toHaveLength(2);
-    screen.getAllByRole('button', { name: '保存中...' }).forEach((button) => {
-      expect(button).toBeDisabled();
-    });
+    expect(publish).toHaveTextContent('正在保存…');
+    expect(publish).toBeDisabled();
+    expect(screen.getByRole('button', { name: '保存草稿' })).toBeDisabled();
+    expect(screen.getByLabelText('文章标题').closest('[inert]')).not.toBeNull();
 
     await act(async () => resolveCreate({}));
-    expect(mockNavigate).toHaveBeenCalledWith('/admin/article/all');
+    expect(await screen.findByRole('heading', { name: '文章列表' })).toBeVisible();
   });
 
   test('previews html articles in an iframe without script permissions', async () => {
     await renderArticleWrite();
 
     fireEvent.click(screen.getByText('select format'));
+    mockRichText = 'Editor content';
     fireEvent.click(screen.getByText('预览'));
 
     const preview = screen.getByTitle('文章预览内容');
@@ -486,7 +511,7 @@ describe('ArticleWrite', () => {
     await waitFor(() => expect(ArticleApi.get_no_read).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(screen.getByPlaceholderText('添加标题')).toHaveValue('Old title'));
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '立即发布' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: '保存更改' })).toBeEnabled();
   });
 
   test('marks metadata edits as unsaved changes', async () => {
@@ -494,9 +519,135 @@ describe('ArticleWrite', () => {
 
     fireEvent.change(screen.getByPlaceholderText('添加标题'), { target: { value: 'Unsaved title' } });
 
-    expect(screen.getByText(/有未发布改动/)).toBeInTheDocument();
+    expect(screen.getByText(/有未保存修改/)).toBeInTheDocument();
     expect(screen.getByText(/最近编辑/)).toBeInTheDocument();
     expect(screen.queryByText(/已自动保存/)).not.toBeInTheDocument();
+  });
+
+  test('blocks browser Back with unsaved changes and keeps the form on cancel', async () => {
+    mockParams = { id: '42' };
+    const router = await renderArticleWrite();
+    const title = screen.getByLabelText('文章标题');
+    fireEvent.change(title, { target: { value: 'Unsaved edit' } });
+
+    await act(() => router.navigate(-1));
+    expect(screen.getByRole('dialog', { name: '离开文章编辑页？' })).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: '继续编辑' }));
+    expect(title).toHaveValue('Unsaved edit');
+    await act(() => router.navigate('/admin/article/all'));
+    fireEvent.click(screen.getByRole('button', { name: '放弃修改并离开' }));
+    expect(await screen.findByRole('heading', { name: '文章列表' })).toBeVisible();
+    expect(ArticleApi.patch).not.toHaveBeenCalled();
+  });
+
+  test('restores the local draft body after leaving before the editor debounce completes', async () => {
+    localStorage.setItem(draftBodyKey, 'Earlier draft');
+    const router = await renderArticleWrite();
+    expect(mockRichText).toBe('Earlier draft');
+    mockRichText = 'Last keystroke';
+    fireEvent.input(document.getElementById('vditor')!);
+    await act(() => router.navigate(-1));
+    fireEvent.click(screen.getByRole('button', { name: '离开编辑页' }));
+    await screen.findByRole('heading', { name: '文章列表' });
+    expect(localStorage.getItem(draftBodyKey)).toBe('Last keystroke');
+    await act(() => router.navigate('/admin/article/write'));
+    expect(mockRichText).toBe('Last keystroke');
+  });
+
+  test('saves plain text while rich editor assets are pending and retains it after a failed save', async () => {
+    mockDeferEditor = true;
+    (ArticleApi.create as jest.Mock).mockRejectedValueOnce(new Error('断开连接'));
+    await renderArticleWrite();
+    const body = screen.getByRole('textbox', { name: '文章正文' });
+    fireEvent.change(body, { target: { value: 'Offline body' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存草稿' }));
+    await waitFor(() => expect(notification.error).toHaveBeenCalledWith({
+      message: '保存失败', description: '断开连接',
+    }));
+    expect(body).toHaveValue('Offline body');
+    expect(localStorage.getItem(draftBodyKey)).toBe('Offline body');
+    fireEvent.click(screen.getByRole('button', { name: '保存草稿' }));
+    await screen.findByRole('heading', { name: '文章列表' });
+    expect(ArticleApi.create).toHaveBeenLastCalledWith(expect.objectContaining({ content: 'Offline body' }), 'writer');
+    expect(localStorage.getItem(draftBodyKey)).toBeNull();
+    await act(async () => mockReady());
+  });
+
+  test('offers unowned legacy drafts for explicit recovery and isolates other accounts', async () => {
+    localStorage.setItem('articleEditCache', JSON.stringify({ title: 'Legacy title', summary: 'Legacy summary' }));
+    localStorage.setItem('vditorvditor', 'Legacy body');
+    localStorage.setItem('articleEditCache:another', JSON.stringify({ title: 'Other title' }));
+    localStorage.setItem('vditorvditor:another', 'Other body');
+    await renderArticleWrite();
+    expect(screen.getByLabelText('文章标题')).toHaveValue('');
+    expect(mockRichText).toBe('');
+    expect(localStorage.getItem(draftBodyKey)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '恢复旧版草稿到当前账号' }));
+    expect(screen.getByLabelText('文章标题')).toHaveValue('Legacy title');
+    expect(mockRichText).toBe('Legacy body');
+    expect(localStorage.getItem(draftBodyKey)).toBe('Legacy body');
+    expect(localStorage.getItem('vditorvditor')).toBeNull();
+    expect(localStorage.getItem('vditorvditor:another')).toBe('Other body');
+  });
+
+  test('treats a completed server save as successful when browser cleanup fails', async () => {
+    await renderArticleWrite();
+    const remove = jest.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => {
+      throw new DOMException('Unavailable', 'SecurityError');
+    });
+    try {
+      fireEvent.click(screen.getByRole('button', { name: '保存草稿' }));
+      expect(await screen.findByRole('heading', { name: '文章列表' })).toBeVisible();
+      expect(ArticleApi.create).toHaveBeenCalledTimes(1);
+      expect(notification.error).not.toHaveBeenCalled();
+      expect(notification.warning).toHaveBeenCalledWith({ message: '浏览器未能清理本地草稿' });
+    } finally {
+      remove.mockRestore();
+    }
+  });
+
+  test('cancels dirty logout before revocation and allows the completed logout redirect', async () => {
+    const guard: React.RefObject<ConfirmLogout | null> = { current: null };
+    mockParams = { id: '42' };
+    const router = await renderArticleWrite(guard);
+    expect(guard.current?.()).toBe(true);
+    fireEvent.change(screen.getByLabelText('文章标题'), { target: { value: 'Keep these edits' } });
+    let decision: ReturnType<ConfirmLogout> | undefined;
+    act(() => { decision = guard.current?.(); });
+    fireEvent.click(screen.getByRole('button', { name: '继续编辑' }));
+    await expect(decision).resolves.toBe(false);
+    expect(screen.getByLabelText('文章标题')).toHaveValue('Keep these edits');
+    act(() => { decision = guard.current?.(); });
+    fireEvent.click(screen.getByRole('button', { name: '确认退出' }));
+    await expect(decision).resolves.toBe(true);
+    expect(screen.getByText(/有未保存修改/)).toBeInTheDocument();
+    await act(() => router.navigate('/admin/login', { state: { loggedOut: true }, replace: true }));
+    expect(screen.getByRole('heading', { name: '登录' })).toBeVisible();
+  });
+
+  test('keeps the plain editor and first preview click stable until explicitly switching editors', async () => {
+    mockDeferEditor = true;
+    await renderArticleWrite();
+    const body = screen.getByRole('textbox', { name: '文章正文' }) as HTMLTextAreaElement;
+    act(() => body.focus());
+    fireEvent.change(body, { target: { value: 'First words' } });
+    body.setSelectionRange(2, 5);
+    await act(async () => mockReady());
+    expect(body).toHaveFocus();
+    expect(body.selectionStart).toBe(2);
+    fireEvent.change(body, { target: { value: 'Final words' } });
+    const preview = screen.getByRole('button', { name: '预览' });
+    fireEvent.pointerDown(preview);
+    act(() => body.blur());
+    expect(body).toBeVisible();
+    fireEvent.pointerUp(preview);
+    fireEvent.click(preview);
+    expect(screen.getByTitle('文章预览内容').getAttribute('srcdoc')).toContain('<pre>Final words</pre>');
+    fireEvent.click(screen.getByRole('button', { name: '使用 Markdown 编辑器' }));
+    expect(mockRichText).toBe('Final words');
+    fireEvent.click(screen.getByRole('button', { name: '保存草稿' }));
+    expect(ArticleApi.create).toHaveBeenCalledWith(expect.objectContaining({ content: 'Final words' }), 'writer');
+    await screen.findByRole('heading', { name: '文章列表' });
   });
 
   test('inserts selected media into editor', async () => {
@@ -510,6 +661,72 @@ describe('ArticleWrite', () => {
     expect(mockInsertValue).toHaveBeenCalledWith('![站点封面](/mos/cover.png)');
   });
 
+  test('cancelling navigation keeps focus inside an already open media library', async () => {
+    const router = await renderArticleWrite();
+    fireEvent.change(screen.getByLabelText('文章标题'), { target: { value: 'Dirty' } });
+    fireEvent.click(screen.getByRole('button', { name: '媒体库' }));
+    const search = screen.getByRole('textbox', { name: '搜索文件名' });
+    act(() => search.focus());
+    await act(() => router.navigate(-1));
+    fireEvent.click(screen.getByRole('button', { name: '继续编辑' }));
+    act(() => { search.focus(); mockLeaveAfterClose?.(); });
+    expect(search).toHaveFocus();
+  });
+
+  test.each(['new', 'existing'])('keeps a %s article in the editor after another tab switches accounts', async kind => {
+    mockParams = kind === 'existing' ? { id: '42' } : {};
+    await renderArticleWrite();
+    const title = screen.getByLabelText('文章标题');
+    fireEvent.change(title, { target: { value: 'Work by original author' } });
+    mockRichText = 'Last edit under first login';
+    fireEvent.input(document.getElementById('vditor')!);
+    localStorage.setItem('user', JSON.stringify({ name: 'next', token: 'second' }));
+    const submit = screen.getByRole('button', { name: kind === 'new' ? '立即发布' : '保存更改' });
+    fireEvent.click(submit);
+    expect(ArticleApi.create).not.toHaveBeenCalled();
+    expect(ArticleApi.patch).not.toHaveBeenCalled();
+    expect(title).toHaveValue('Work by original author');
+    expect(screen.getByRole('alert')).toHaveTextContent('请切回原账号');
+    expect(submit).toBeDisabled();
+    if (kind === 'new') expect(localStorage.getItem(draftBodyKey)).toBe('Last edit under first login');
+    expect(localStorage.getItem('vditorvditor:next')).toBeNull();
+    localStorage.setItem('user', JSON.stringify({ name: 'writer', token: 'refreshed' }));
+    fireEvent(window, new StorageEvent('storage', { key: 'user' }));
+    expect(submit).toBeEnabled();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  test('a confirmed save returning after an account switch retains the originating draft', async () => {
+    let finish!: () => void;
+    (ArticleApi.create as jest.Mock).mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+    await renderArticleWrite();
+    fireEvent.change(screen.getByLabelText('文章标题'), { target: { value: 'Original draft' } });
+    mockRichText = 'Original body';
+    fireEvent.click(screen.getByRole('button', { name: '保存草稿' }));
+    expect(ArticleApi.create).toHaveBeenCalledTimes(1);
+    localStorage.setItem('user', JSON.stringify({ name: 'next', token: 'second' }));
+    await act(async () => finish());
+    expect(screen.getByRole('status')).toHaveTextContent('文章已保存到原账号');
+    expect(localStorage.getItem(draftBodyKey)).toBe('Original body');
+    expect(localStorage.getItem('articleEditCache:writer')).toContain('Original draft');
+    expect(screen.getByRole('button', { name: '保存草稿' })).toBeDisabled();
+    expect(screen.queryByRole('heading', { name: '文章列表' })).not.toBeInTheDocument();
+  });
+
+  test('rechecks the original account when a revision confirmation is accepted', async () => {
+    mockParams = { id: '42' };
+    (ArticleApi.revisions as jest.Mock).mockResolvedValueOnce([{ id: 2, title: 'Revision', slug: 'rev' }]);
+    (Modal.confirm as jest.Mock).mockImplementationOnce(() => {});
+    await renderArticleWrite();
+    fireEvent.click(screen.getByRole('button', { name: '版本历史' }));
+    fireEvent.click(await screen.findByRole('button', { name: '恢复' }));
+    localStorage.setItem('user', JSON.stringify({ name: 'next', token: 'second' }));
+    await act(() => Modal.confirm.mock.calls[0][0].onOk());
+    expect(ArticleApi.restoreRevision).not.toHaveBeenCalled();
+    expect(screen.getByText('登录账号已变化，请切回原账号后再恢复版本。')).toBeVisible();
+    expect(screen.getByLabelText('文章标题')).toHaveValue('Old title');
+  });
+
   test('loads media by keyword and pagination before inserting', async () => {
     await renderArticleWrite();
 
@@ -521,6 +738,24 @@ describe('ArticleWrite', () => {
     fireEvent.click(screen.getByText('next media page'));
 
     await waitFor(() => expect(MosAPI.getList).toHaveBeenCalledWith(2, 10, 'cover'));
+  });
+
+  test('retries the submitted media search and ignores an older result that arrives last', async () => {
+    let finishOld!: (result: unknown) => void;
+    (MosAPI.getList as jest.Mock)
+      .mockImplementationOnce(() => new Promise(resolve => { finishOld = resolve; }))
+      .mockRejectedValueOnce(new Error('媒体暂时离线'));
+    await renderArticleWrite();
+    fireEvent.click(screen.getByRole('button', { name: '媒体库' }));
+    fireEvent.change(screen.getByLabelText('搜索文件名'), { target: { value: 'cover' } });
+    fireEvent.click(screen.getByText('search media'));
+    expect(await screen.findByRole('alert')).toHaveTextContent('媒体暂时离线');
+    fireEvent.change(screen.getByLabelText('搜索文件名'), { target: { value: 'not yet searched' } });
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    expect(await screen.findByText('cover.png')).toBeVisible();
+    expect(MosAPI.getList).toHaveBeenLastCalledWith(1, 20, 'cover');
+    await act(async () => finishOld({ data: [], total: 0 }));
+    expect(screen.getByText('cover.png')).toBeVisible();
   });
 
   test('loads and restores an article revision', async () => {
@@ -537,12 +772,16 @@ describe('ArticleWrite', () => {
 
     await renderArticleWrite();
     await waitFor(() => expect(screen.getByPlaceholderText('添加标题')).toHaveValue('Old title'));
+    fireEvent.change(screen.getByLabelText('文章标题'), { target: { value: 'Unsaved edits' } });
     fireEvent.click(screen.getByText('版本历史'));
 
     expect(await screen.findByText(/Previous title/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '恢复' }));
 
-    await waitFor(() => expect(ArticleApi.restoreRevision).toHaveBeenCalledWith(42, 9));
+    const { content, autoFocusButton } = Modal.confirm.mock.calls[0][0];
+    expect(autoFocusButton).toBe('cancel');
+    expect(render(content).getByText('恢复后将替换当前未保存的修改。')).toBeVisible();
+    await waitFor(() => expect(ArticleApi.restoreRevision).toHaveBeenCalledWith(42, 9, 'writer'));
     expect(notification.success).toHaveBeenCalledWith({ message: '版本已恢复' });
     expect(ArticleApi.revisions).toHaveBeenCalledTimes(2);
   });

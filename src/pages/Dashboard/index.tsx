@@ -1,5 +1,5 @@
 import React from 'react';
-import { Card, Col, List, Row, Statistic, Tag } from 'antd';
+import { Button, Card, Col, List, Row, Statistic, Tag } from 'antd';
 import dayjs from 'dayjs';
 import { useRequest } from 'ahooks';
 
@@ -8,7 +8,7 @@ import { DashboardApi } from '@/utils/apis/dashboard';
 import AdminNavLink from '@/routers/AdminNavlink';
 
 const Dashboard: React.FC = () => {
-  const { data, loading } = useRequest(DashboardApi.get);
+  const { data, loading, error, run } = useRequest(DashboardApi.get);
   const recentArticles = (data?.recent_articles || []) as article[];
   const popularArticles = (data?.popular_articles || []) as article[];
   const scheduledArticles = (data?.scheduled_articles || []) as article[];
@@ -22,6 +22,8 @@ const Dashboard: React.FC = () => {
         </div>
         <AdminNavLink to="article/write">写新文章</AdminNavLink>
       </div>
+      {error && <div className="admin-panel" role="alert">仪表盘数据加载失败。 <Button onClick={run} loading={loading}>重新加载</Button></div>}
+      {(!error || data) && <>
       <Row gutter={[16, 16]}>
         <Col xs={24} md={6}>
           <Card className="dashboard-stat-card dashboard-stat-card--articles" loading={loading}>
@@ -144,6 +146,7 @@ const Dashboard: React.FC = () => {
           </Card>
         </Col>
       </Row>
+      </>}
     </div>
   );
 };

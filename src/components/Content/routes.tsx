@@ -1,4 +1,5 @@
 import React, { lazy } from 'react';
+import { Link } from 'react-router-dom';
 
 const elements = {
   dashboard: lazy(() => import(/* webpackPrefetch:true */ '@/pages/Dashboard')),
@@ -97,6 +98,15 @@ const contentRoutes = [
   {
     path: 'profile',
     element: <elements.profile />,
+  },
+  {
+    path: '*',
+    element: (
+      <div className="admin-empty">
+        <h1 className="admin-page-title">找不到这个页面</h1>
+        <Link className="nav-link" to="/admin">返回仪表盘</Link>
+      </div>
+    ),
   }
 ];
 

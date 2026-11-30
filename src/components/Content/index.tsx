@@ -1,18 +1,20 @@
-import React, { Suspense } from 'react';
+import React from 'react';
 import { Content } from 'antd/lib/layout/layout';
 import { useRoutes } from 'react-router-dom';
 
 import routes from './routes';
+import RouteBoundary from './RouteBoundary';
 
-const MyContent: React.FC = () => {
+const MyContent: React.FC<{ inert?: boolean }> = ({ inert }) => {
+  const page = useRoutes(routes);
   return (
-      <Content className="admin-content">
-        <div className="admin-content-inner">
-        <Suspense fallback={<div className="admin-loading">正在加载内容...</div>}>
-          {useRoutes(routes)}
-        </Suspense>
-        </div>
-      </Content>
+    <Content id="admin-content" className="admin-content" tabIndex={-1} aria-label="管理内容" inert={inert}>
+      <div className="admin-content-inner">
+        <RouteBoundary>
+          {page}
+        </RouteBoundary>
+      </div>
+    </Content>
   );
 };
 

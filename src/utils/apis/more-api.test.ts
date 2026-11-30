@@ -30,7 +30,7 @@ describe('ArticleApi', () => {
     expect(mockedAxios.get).toHaveBeenCalledWith('all_articles', { params: { page: 2, page_size: 5 } });
 
     ArticleApi.create({ title: 'Title' });
-    expect(mockedAxios.post).toHaveBeenCalledWith('articles', { title: 'Title' });
+    expect(mockedAxios.post).toHaveBeenCalledWith('articles', { title: 'Title' }, { expectedAccount: undefined });
 
     ArticleApi.get(7);
     expect(mockedAxios.get).toHaveBeenCalledWith('/articles/7');
@@ -51,15 +51,15 @@ describe('ArticleApi', () => {
   test('patch defaults invalid article status to public', () => {
     ArticleApi.patch(3, { title: 'Title', status: 99 });
 
-    expect(mockedAxios.patch).toHaveBeenCalledWith('/articles/3', { title: 'Title', status: 1 });
+    expect(mockedAxios.patch).toHaveBeenCalledWith('/articles/3', { title: 'Title', status: 1 }, { expectedAccount: undefined });
   });
 
   test('patch preserves valid article status and defaults missing status', () => {
-    ArticleApi.patch(4, { title: 'Pinned', status: 2 });
-    expect(mockedAxios.patch).toHaveBeenCalledWith('/articles/4', { title: 'Pinned', status: 2 });
+    ArticleApi.patch(4, { title: 'Pinned', status: 2 }, 'writer');
+    expect(mockedAxios.patch).toHaveBeenCalledWith('/articles/4', { title: 'Pinned', status: 2 }, { expectedAccount: 'writer' });
 
     ArticleApi.patch(5, { title: 'No status' });
-    expect(mockedAxios.patch).toHaveBeenCalledWith('/articles/5', { title: 'No status', status: 1 });
+    expect(mockedAxios.patch).toHaveBeenCalledWith('/articles/5', { title: 'No status', status: 1 }, { expectedAccount: undefined });
   });
 });
 

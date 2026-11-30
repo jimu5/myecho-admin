@@ -1,6 +1,6 @@
-import React, { useEffect } from 'react';
+import React from 'react';
 import { Button, Col, Form, Input, message, Row } from 'antd';
-import { useLocalStorageState, useSafeState } from 'ahooks';
+import { useLocalStorageState, useRequest, useSafeState } from 'ahooks';
 
 import {
   loginResponse,
@@ -8,6 +8,7 @@ import {
   profileParams,
   UserApi,
 } from '@/utils/apis/user';
+import { getCurrentUser } from '@/utils/myaxios';
 
 const Profile: React.FC = () => {
   const [profileForm] = Form.useForm<profileParams & { name: string }>();
@@ -15,33 +16,52 @@ const Profile: React.FC = () => {
   const [, setUser] = useLocalStorageState<loginResponse | undefined>('user');
   const [profileSaving, setProfileSaving] = useSafeState(false);
   const [passwordSaving, setPasswordSaving] = useSafeState(false);
+  const [saveError, setSaveError] = useSafeState('');
 
-  useEffect(() => {
-    UserApi.profile().then((user) => {
-      setUser(user);
-      profileForm.setFieldsValue(user);
-    });
-  }, [profileForm, setUser]);
+  const rememberUser = (requestToken: string | undefined, user: loginResponse) => {
+    if (!requestToken || getCurrentUser().token !== requestToken) return false;
+    setUser(user);
+    return true;
+  };
+  const { loading, error, run } = useRequest(async () => {
+    const requestToken = getCurrentUser().token;
+    return { requestToken, user: await UserApi.profile() };
+  }, {
+    onSuccess: ({ requestToken, user }) => {
+      if (rememberUser(requestToken, user)) profileForm.setFieldsValue(user);
+    },
+  });
+  const busy = loading || profileSaving || passwordSaving;
 
-  const saveProfile = async (values: profileParams) => {
+  const saveProfile = async ({ nick_name, email }: profileParams) => {
+    const requestToken = getCurrentUser().token;
+    if (!requestToken || busy || error) return;
     setProfileSaving(true);
+    setSaveError('');
     try {
-      const user = await UserApi.updateProfile(values);
-      setUser(user);
+      const user = await UserApi.updateProfile({ nick_name, email });
+      if (!rememberUser(requestToken, user)) return;
       profileForm.setFieldsValue(user);
       message.success('个人资料已更新');
+    } catch {
+      if (getCurrentUser().token === requestToken) setSaveError('个人资料保存失败，请检查后重试。');
     } finally {
       setProfileSaving(false);
     }
   };
 
   const savePassword = async ({ confirm_password: _, ...values }: passwordParams & { confirm_password: string }) => {
+    const requestToken = getCurrentUser().token;
+    if (!requestToken || busy) return;
     setPasswordSaving(true);
+    setSaveError('');
     try {
       const user = await UserApi.updatePassword(values);
-      setUser(user);
+      if (!rememberUser(requestToken, user)) return;
       passwordForm.resetFields();
       message.success('密码已更新，其他登录会话已失效');
+    } catch {
+      if (getCurrentUser().token === requestToken) setSaveError('密码更新失败，请检查后重试。');
     } finally {
       setPasswordSaving(false);
     }
@@ -55,11 +75,14 @@ const Profile: React.FC = () => {
           <p className="admin-page-subtitle">维护公开身份和登录凭据。</p>
         </div>
       </div>
+      {saveError && <p role="alert">{saveError}</p>}
       <Row gutter={[20, 20]}>
         <Col xs={24} lg={12}>
           <div className="admin-panel">
             <h2>基本信息</h2>
-            <Form form={profileForm} layout="vertical" onFinish={saveProfile}>
+            {loading && <p role="status">正在加载个人资料…</p>}
+            {error && <p role="alert">个人资料加载失败。 <Button disabled={busy} onClick={run}>重新加载</Button></p>}
+            <Form form={profileForm} layout="vertical" disabled={busy || Boolean(error)} onFinish={saveProfile}>
               <Form.Item name="name" label="登录账号">
                 <Input disabled />
               </Form.Item>
@@ -87,7 +110,7 @@ const Profile: React.FC = () => {
         <Col xs={24} lg={12}>
           <div className="admin-panel">
             <h2>修改密码</h2>
-            <Form form={passwordForm} layout="vertical" onFinish={savePassword}>
+            <Form form={passwordForm} layout="vertical" disabled={busy} onFinish={savePassword}>
               <Form.Item
                 name="old_password"
                 label="当前密码"

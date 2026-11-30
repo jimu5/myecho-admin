@@ -25,10 +25,14 @@ const Setup: React.FC = () => {
       .then(({ needs_setup }) => {
         if (!needs_setup) {
           redirectToLogin();
+          return;
         }
+        setChecking(false);
       })
-      .catch((error) => setStatusError(error?.msg || error?.message || '无法检查站点状态，请重试'))
-      .finally(() => setChecking(false));
+      .catch((error) => {
+        setStatusError(error?.msg || error?.message || '无法检查站点状态，请重试');
+        setChecking(false);
+      });
   }, [setChecking, setStatusError]);
 
   const update = (key: keyof setupParams, value: string) => {
@@ -37,6 +41,11 @@ const Setup: React.FC = () => {
 
   const submit = (event: React.FormEvent) => {
     event.preventDefault();
+    if (loading) return;
+    if (!form.name.trim() || !form.site_title.trim()) {
+      setErrorMsg('请填写管理员用户名和站点名称');
+      return;
+    }
     if (form.password !== passwordConfirm) {
       setErrorMsg('两次输入的密码不一致');
       return;
@@ -57,7 +66,7 @@ const Setup: React.FC = () => {
   };
 
   if (checking) {
-    return <div className="login-page"><div className="admin-loading">正在检查站点状态...</div></div>;
+    return <div className="login-page"><div className="admin-loading" role="status">正在检查站点状态...</div></div>;
   }
 
   if (statusError) {
@@ -86,23 +95,23 @@ const Setup: React.FC = () => {
           <p className={s.loginLead}>创建管理员并填写最基本的站点信息，之后仍可在后台修改。</p>
           <div className={s.setupGrid}>
             <label>管理员用户名
-              <input required autoComplete="username" value={form.name} onChange={(e) => update('name', e.target.value)} />
+              <input required readOnly={loading} autoComplete="username" value={form.name} onChange={(e) => update('name', e.target.value)} />
             </label>
             <label>管理员邮箱
-              <input required type="email" autoComplete="email" value={form.email} onChange={(e) => update('email', e.target.value)} />
+              <input required readOnly={loading} type="email" autoComplete="email" value={form.email} onChange={(e) => update('email', e.target.value)} />
             </label>
             <label>密码
-              <input required minLength={8} type="password" autoComplete="new-password" value={form.password} onChange={(e) => update('password', e.target.value)} />
+              <input required readOnly={loading} minLength={8} type="password" autoComplete="new-password" value={form.password} onChange={(e) => update('password', e.target.value)} />
             </label>
             <label>确认密码
-              <input required minLength={8} type="password" autoComplete="new-password" value={passwordConfirm} onChange={(e) => setPasswordConfirm(e.target.value)} />
+              <input required readOnly={loading} minLength={8} type="password" autoComplete="new-password" value={passwordConfirm} onChange={(e) => setPasswordConfirm(e.target.value)} />
             </label>
           </div>
           <label>站点名称
-            <input required value={form.site_title} onChange={(e) => update('site_title', e.target.value)} />
+            <input required readOnly={loading} value={form.site_title} onChange={(e) => update('site_title', e.target.value)} />
           </label>
           <label>站点描述
-            <textarea rows={3} value={form.site_description} onChange={(e) => update('site_description', e.target.value)} />
+            <textarea readOnly={loading} rows={3} value={form.site_description} onChange={(e) => update('site_description', e.target.value)} />
           </label>
           {errorMsg && <p className={s.loginError} role="alert">{errorMsg}</p>}
           <button className={s.loginBtn} type="submit" disabled={loading} aria-busy={loading}>

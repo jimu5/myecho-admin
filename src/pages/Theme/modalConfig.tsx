@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Modal, Form, Input, InputNumber, Switch, message, Select } from 'antd';
 import { getThemeErrorMessage, ThemeApi } from '@/utils/apis/theme';
 import type { ThemeConfigSchemaField, themeModel } from '@/utils/apis/theme';
+import ThemeFormGuard, { type ThemeFormActions } from './ThemeFormGuard';
 
 interface ModalConfigProps {
   open: boolean;
@@ -12,12 +13,15 @@ interface ModalConfigProps {
 
 const ModalConfig: React.FC<ModalConfigProps> = ({ open, setOpen, theme, okCallBack }) => {
   const [form] = Form.useForm();
+  const actions = React.useRef<ThemeFormActions | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [jsonError, setJSONError] = useState('');
   const schema = theme?.config_schema || [];
   const hasSchema = schema.length > 0;
 
   useEffect(() => {
     if (open && theme) {
+      setJSONError('');
       form.setFieldsValue({
         config: theme.config || {},
         editor: {
@@ -26,31 +30,29 @@ const ModalConfig: React.FC<ModalConfigProps> = ({ open, setOpen, theme, okCallB
           js: theme.js || '',
         },
       });
-    } else if (!open) {
-      // 关闭时重置表单
-      form.resetFields();
     }
   }, [open, theme, form, hasSchema]);
 
-  const syncSchemaToJSON = (changedValues: any, values: any) => {
-    if (!changedValues.config) return;
+  const syncConfigEditors = (changedValues: any, values: any) => {
+    const jsonChanged = changedValues.editor && 'json' in changedValues.editor;
+    if (!jsonChanged && !changedValues.config) return;
     try {
-      const config = JSON.parse(values.editor?.json || '{}');
-      if (!config || Array.isArray(config) || typeof config !== 'object') return;
-      Object.assign(config, changedValues.config);
-      form.setFieldsValue({
-        editor: {
-          ...values.editor,
-          json: JSON.stringify(config, null, 2),
-        },
-      });
-    } catch (_) {
-      // Keep invalid JSON visible so validation can report it on save.
+      const config = parseThemeConfig(values.editor?.json);
+      setJSONError('');
+      if (jsonChanged) {
+        form.setFieldsValue({ config: Object.fromEntries(schema.map(({ key }) => [key, config[key]])) });
+      } else {
+        form.setFieldsValue({
+          editor: { ...values.editor, json: JSON.stringify({ ...config, ...changedValues.config }, null, 2) },
+        });
+      }
+    } catch (error) {
+      setJSONError(getThemeErrorMessage(error));
     }
   };
 
   const handleOk = async () => {
-    if (!theme) return;
+    if (!theme || submitting) return;
 
     setSubmitting(true);
     try {
@@ -58,13 +60,10 @@ const ModalConfig: React.FC<ModalConfigProps> = ({ open, setOpen, theme, okCallB
       const editor = values.editor || {};
       let payload;
       try {
-        payload = JSON.parse(editor.json || '{}');
+        payload = parseThemeConfig(editor.json);
       } catch (error) {
-        message.error('JSON 配置格式有误');
-        return;
-      }
-      if (!payload || Array.isArray(payload) || typeof payload !== 'object') {
-        message.error('JSON 配置必须是对象');
+        setJSONError(getThemeErrorMessage(error));
+        form.scrollToField(['editor', 'json'], { focus: true, behavior: 'instant' });
         return;
       }
       await ThemeApi.update(theme.id, {
@@ -73,6 +72,7 @@ const ModalConfig: React.FC<ModalConfigProps> = ({ open, setOpen, theme, okCallB
         js: editor.js || '',
       });
       message.success('主题配置更新成功');
+      actions.current?.saved();
       setOpen(false);
       try {
         await okCallBack();
@@ -88,22 +88,32 @@ const ModalConfig: React.FC<ModalConfigProps> = ({ open, setOpen, theme, okCallB
     }
   };
 
-  const handleCancel = () => {
-    setOpen(false);
+  const changed = () => {
+    const editor = form.getFieldValue('editor') || {};
+    return editor.json !== JSON.stringify(theme?.config || {}, null, 2)
+      || editor.css !== (theme?.css || '') || editor.js !== (theme?.js || '');
   };
 
   if (!theme) return null;
 
   return (
+    <>
     <Modal
       title={`${theme.display_name} 配置`}
       open={open}
       onOk={handleOk}
-      onCancel={handleCancel}
+      onCancel={() => actions.current?.close()}
+      okText="保存配置"
+      cancelText="取消"
+      closable={!submitting}
+      maskClosable={!submitting}
+      keyboard={!submitting}
+      cancelButtonProps={{ disabled: submitting }}
       confirmLoading={submitting}
+      destroyOnHidden
       width={600}
     >
-      <Form form={form} layout="vertical" onValuesChange={syncSchemaToJSON}>
+      <Form form={form} layout="vertical" disabled={submitting} preserve={false} onValuesChange={syncConfigEditors}>
         {hasSchema && schema.map((field) => (
           <Form.Item
             key={field.key}
@@ -111,12 +121,14 @@ const ModalConfig: React.FC<ModalConfigProps> = ({ open, setOpen, theme, okCallB
             label={field.label || field.key}
             valuePropName={field.type === 'boolean' ? 'checked' : 'value'}
           >
-            {renderSchemaField(field)}
+            {renderSchemaField(field, Boolean(jsonError) || submitting)}
           </Form.Item>
         ))}
         <Form.Item
           name={['editor', 'json']}
           label="完整配置（JSON）"
+          validateStatus={jsonError ? 'error' : undefined}
+          help={jsonError || undefined}
         >
           <Input.TextArea rows={10} style={{ fontFamily: 'monospace' }} />
         </Form.Item>
@@ -134,21 +146,30 @@ const ModalConfig: React.FC<ModalConfigProps> = ({ open, setOpen, theme, okCallB
         </Form.Item>
       </Form>
     </Modal>
+    {open && <ThemeFormGuard actions={actions} changed={changed} saving={submitting} close={() => setOpen(false)} />}
+    </>
   );
 };
 
-function renderSchemaField(field: ThemeConfigSchemaField) {
+function parseThemeConfig(value?: string) {
+  let config;
+  try { config = JSON.parse(value || '{}'); } catch { throw new Error('JSON 配置格式有误'); }
+  if (!config || Array.isArray(config) || typeof config !== 'object') throw new Error('JSON 配置必须是对象');
+  return config;
+}
+
+function renderSchemaField(field: ThemeConfigSchemaField, disabled: boolean) {
   switch (field.type) {
     case 'boolean':
-      return <Switch className="theme-config-switch" />;
+      return <Switch disabled={disabled} className="theme-config-switch" />;
     case 'number':
-      return <InputNumber style={{ width: '100%' }} />;
+      return <InputNumber disabled={disabled} style={{ width: '100%' }} />;
     case 'textarea':
-      return <Input.TextArea rows={4} />;
+      return <Input.TextArea disabled={disabled} rows={4} />;
     case 'color':
-      return <Input type="color" />;
+      return <Input disabled={disabled} type="color" />;
     case 'select':
-      return <Select options={(field.options || []).map((option) => {
+      return <Select disabled={disabled} options={(field.options || []).map((option) => {
         if (typeof option === 'string') {
           return { label: option, value: option };
         }
@@ -156,7 +177,7 @@ function renderSchemaField(field: ThemeConfigSchemaField) {
       })} />;
     case 'text':
     default:
-      return <Input />;
+      return <Input disabled={disabled} />;
   }
 }
 

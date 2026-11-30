@@ -43,6 +43,18 @@
   border-color: rgba(15, 118, 110, 0.42);
   box-shadow: 0 0 0 3px rgba(15, 118, 110, 0.1);
 }
+.plainEditor {
+  width: 100%;
+  min-height: clamp(320px, 55dvh, 620px);
+  padding: 16px;
+  border: 1px solid var(--admin-border);
+  border-radius: 14px;
+  background: var(--admin-panel);
+  color: var(--admin-text);
+  font: inherit;
+  line-height: 1.75;
+  resize: vertical;
+}
 .summarySection {
   display: grid;
   gap: 10px;
@@ -220,11 +232,12 @@
 
 .articleTitle:focus-visible,
 .articleSlug:focus-visible,
+.plainEditor:focus-visible,
 .passwordDiv input:focus-visible,
 .postBtn:focus-visible,
 .clearPassword:focus-visible,
 .mediaItem:focus-visible {
-  outline: 2px solid #0f766e;
+  outline: 2px solid var(--admin-primary);
   outline-offset: 2px;
 }
 .autoSaveText {
@@ -271,11 +284,12 @@
   gap: 8px;
   text-align: left;
   color: var(--admin-text);
-  transition: border-color 0.2s ease, box-shadow 0.2s ease, transform 0.2s ease;
-  &:hover {
-    border-color: rgba(15, 118, 110, 0.28);
-    box-shadow: 0 12px 28px rgba(22, 34, 42, 0.08);
-    transform: translateY(-1px);
+  transition: border-color var(--admin-motion-fast), box-shadow var(--admin-motion-fast);
+  @media (hover: hover) {
+    &:hover {
+      border-color: rgba(15, 118, 110, 0.28);
+      box-shadow: 0 12px 28px rgba(22, 34, 42, 0.08);
+    }
   }
   span {
     overflow: hidden;
