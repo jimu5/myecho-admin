@@ -13,6 +13,7 @@ const draftBodyKey = 'vditorvditor:writer';
 let mockRichText = '';
 let mockDeferEditor = false;
 let mockReady: () => void;
+let mockRichInput: (text: string) => void;
 let mockLeaveAfterClose: (() => void) | undefined;
 let mockParams: { id?: string } = {};
 
@@ -30,6 +31,7 @@ jest.mock('vditor', () => {
     this.focus = jest.fn();
     this.destroy = jest.fn();
     mockReady = () => options.after();
+    mockRichInput = options.input;
     if (!mockDeferEditor) Promise.resolve().then(mockReady);
   }
 
@@ -504,6 +506,49 @@ describe('ArticleWrite', () => {
     expect(ArticleApi.create).toHaveBeenCalledTimes(1);
   });
 
+  test('ignores the late Vditor notification for a saved body and records later formatting and undo edits', async () => {
+    jest.useFakeTimers();
+    try {
+      const router = await renderArticleWrite();
+      fireEvent.change(screen.getByLabelText('文章标题'), { target: { value: 'Rich draft' } });
+      mockRichText = 'First paragraph\n';
+      fireEvent.input(document.getElementById('vditor')!);
+      window.setTimeout(() => mockRichInput(mockRichText), 800);
+      const save = screen.getByRole('button', { name: '保存草稿' });
+      await act(async () => fireEvent.click(save));
+      expect(screen.getByRole('status')).toHaveTextContent('草稿已保存');
+      act(() => jest.advanceTimersByTime(800));
+      expect(screen.getByRole('status')).toHaveTextContent('草稿已保存');
+
+      mockRichText = '**First paragraph**\n';
+      act(() => mockRichInput(mockRichText));
+      expect(screen.getByRole('status')).toHaveTextContent('有未保存修改');
+      await act(async () => fireEvent.click(save));
+      expect(ArticleApi.patch).toHaveBeenLastCalledWith(81, expect.objectContaining({ content: mockRichText }), 'writer');
+      expect(screen.getByRole('status')).toHaveTextContent('草稿已保存');
+
+      mockRichText = 'First paragraph\n';
+      act(() => mockRichInput(mockRichText));
+      expect(screen.getByRole('status')).toHaveTextContent('有未保存修改');
+      await act(() => router.navigate(-1));
+      expect(screen.getByRole('dialog', { name: '离开文章编辑页？' })).toBeVisible();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test('does not treat the late Vditor notification for a rejected save as a confirmation', async () => {
+    (ArticleApi.create as jest.Mock).mockRejectedValueOnce({ code: 4000, msg: '请补全标题' });
+    await renderArticleWrite();
+    mockRichText = 'Unsaved body';
+    fireEvent.input(document.getElementById('vditor')!);
+    fireEvent.click(screen.getByRole('button', { name: '保存草稿' }));
+    await waitFor(() => expect(notification.error).toHaveBeenCalled());
+    act(() => mockRichInput(mockRichText));
+    expect(screen.getByRole('status')).toHaveTextContent('有未保存修改');
+    expect(localStorage.getItem(draftBodyKey)).toBe(mockRichText);
+  });
+
   test('reopens a saved draft by its URL and starts a separate blank article when requested', async () => {
     const router = await renderArticleWrite();
     fireEvent.change(screen.getByLabelText('文章标题'), { target: { value: 'My draft' } });
@@ -730,6 +775,28 @@ describe('ArticleWrite', () => {
     expect(localStorage.getItem('vditorvditor:another')).toBe('Other body');
   });
 
+  test('reserves a skipped legacy draft for the next blank editor after saving a new article', async () => {
+    localStorage.setItem('articleEditCache', JSON.stringify({ title: 'Legacy title' }));
+    localStorage.setItem('vditorvditor', 'Legacy body');
+    const router = await renderArticleWrite();
+    expect(screen.getByRole('button', { name: '恢复旧版草稿到当前账号' })).toBeVisible();
+    fireEvent.change(screen.getByLabelText('文章标题'), { target: { value: 'Separate draft' } });
+    mockRichText = 'Separate body';
+    fireEvent.click(screen.getByRole('button', { name: '保存草稿' }));
+    await screen.findByText(/草稿已保存/);
+    expect(router.state.location.pathname).toBe('/admin/article/write/81');
+    expect(screen.queryByRole('button', { name: '恢复旧版草稿到当前账号' })).not.toBeInTheDocument();
+    expect(screen.getByLabelText('文章标题')).toHaveValue('Separate draft');
+    expect(mockRichText).toBe('Separate body');
+    expect(localStorage.getItem('vditorvditor')).toBe('Legacy body');
+
+    await act(() => router.navigate('/admin/article/write'));
+    fireEvent.click(screen.getByRole('button', { name: '恢复旧版草稿到当前账号' }));
+    expect(screen.getByLabelText('文章标题')).toHaveValue('Legacy title');
+    expect(mockRichText).toBe('Legacy body');
+    expect(ArticleApi.patch).not.toHaveBeenCalled();
+  });
+
   test('treats a completed server save as successful when browser cleanup fails', async () => {
     await renderArticleWrite();
     const remove = jest.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => {
@@ -846,7 +913,14 @@ describe('ArticleWrite', () => {
     expect(ArticleApi.create).toHaveBeenCalledTimes(1);
     localStorage.setItem('user', JSON.stringify({ name: 'next', token: 'second' }));
     await act(async () => finish({ id: 81 }));
-    expect(screen.getByRole('status')).toHaveTextContent('文章已保存到原账号');
+    const writes = jest.spyOn(Storage.prototype, 'setItem');
+    try {
+      act(() => mockRichInput('Original body'));
+      expect(writes).not.toHaveBeenCalled();
+      expect(screen.getByRole('status')).toHaveTextContent('文章已保存到原账号');
+    } finally {
+      writes.mockRestore();
+    }
     expect(localStorage.getItem(draftBodyKey)).toBe('Original body');
     expect(localStorage.getItem('articleEditCache:writer')).toContain('Original draft');
     expect(screen.getByRole('button', { name: '保存草稿' })).toBeDisabled();

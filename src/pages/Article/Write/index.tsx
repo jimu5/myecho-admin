@@ -95,6 +95,7 @@ const ArticleWrite: React.FC<{ article_id?: number; entryKey: string }> = ({ art
   const [draft] = React.useState(() => currentDraft(article_id ? null : draftKeys));
   const [legacyAvailable, setLegacyAvailable] = React.useState(() => !article_id && hasLegacyDraft(draftKeys));
   const body = React.useRef(draft.body);
+  const confirmedDraftBody = React.useRef<string | undefined>(undefined);
   const active = React.useRef(true);
   const dirtyRef = React.useRef(false);
   const logoutGuard = useLogoutGuard();
@@ -192,6 +193,7 @@ const ArticleWrite: React.FC<{ article_id?: number; entryKey: string }> = ({ art
 
   const markEdited = () => {
     if (savingRef.current || saved.current) return;
+    confirmedDraftBody.current = undefined;
     dirtyRef.current = true;
     setDirty(true);
     setLastEditedAt(dayjs().format('HH:mm:ss'));
@@ -214,6 +216,7 @@ const ArticleWrite: React.FC<{ article_id?: number; entryKey: string }> = ({ art
   };
 
   const replaceBody = useCallback((value: string) => {
+    confirmedDraftBody.current = undefined;
     body.current = value;
     if (plainEditor.current) plainEditor.current.value = value;
     editorRef.current?.setValue(value, true);
@@ -252,7 +255,8 @@ const ArticleWrite: React.FC<{ article_id?: number; entryKey: string }> = ({ art
   }, [checkAccount]);
 
   const recoverDraft = () => {
-    if (!draftKeys || dirtyRef.current || !checkAccount()) return;
+    if (currentId.current || savingRef.current || saved.current || unconfirmedDraft ||
+      !draftKeys || dirtyRef.current || !checkAccount()) return;
     try {
       const restored = recoverLegacyDraft(draftKeys);
       setArticleEditCache(restored.metadata);
@@ -387,9 +391,9 @@ const ArticleWrite: React.FC<{ article_id?: number; entryKey: string }> = ({ art
       dirtyRef.current = false;
       setDirty(false);
       if (keepWriting && active.current && sameAccount) {
-        if (typeof result?.detail?.content === 'string' && result.detail.content !== data.content) {
-          replaceBody(result.detail.content);
-        }
+        const confirmedBody = result?.detail?.content ?? data.content;
+        if (confirmedBody !== undefined && confirmedBody !== data.content) replaceBody(confirmedBody);
+        confirmedDraftBody.current = confirmedBody;
         // Leave automatic summaries and publication dates unset until the author supplies them.
         setArticleDetail({ ...result, summary: data.summary || '', post_time: data.post_time || '' });
         setSavedStatus(4);
@@ -583,7 +587,8 @@ const ArticleWrite: React.FC<{ article_id?: number; entryKey: string }> = ({ art
         },
       },
       input: (value) => {
-        if (disposed || savingRef.current || !richVisible.current) return;
+        // Vditor can report the last keystroke after its save has already completed.
+        if (disposed || savingRef.current || saved.current || !richVisible.current || value === confirmedDraftBody.current) return;
         markEdited();
         cacheBody(value);
       },
@@ -679,7 +684,7 @@ const ArticleWrite: React.FC<{ article_id?: number; entryKey: string }> = ({ art
           <Button onClick={() => navigate('/admin/article/all')}>返回文章列表</Button>
         </div>
       )}
-      {legacyAvailable && !dirty && !accountChanged && (
+      {legacyAvailable && !currentId.current && !saving && !saved.current && !unconfirmedDraft && !dirty && !accountChanged && (
         <div className={s.articleLoadState}>
           <span>此浏览器留有一份未记录所属账号的旧版草稿。</span>
           <Button onClick={recoverDraft}>恢复旧版草稿到当前账号</Button>
