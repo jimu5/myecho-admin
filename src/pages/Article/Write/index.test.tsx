@@ -114,7 +114,7 @@ jest.mock('@ant-design/icons', () => ({
 }));
 
 jest.mock('antd', () => {
-  const Layout: any = ({ children, inert }: any) => <div inert={inert}>{children}</div>;
+  const Layout: any = ({ children, inert, onFocusCapture }: any) => <div inert={inert} onFocusCapture={onFocusCapture}>{children}</div>;
   Layout.Content = ({ children }: any) => <main>{children}</main>;
   Layout.Sider = ({ children, breakpoint, collapsedWidth }: any) => (
     <aside
@@ -279,8 +279,8 @@ describe('ArticleWrite', () => {
     mockDeferEditor = false;
     mockRichText = '';
     (ArticleApi.get_no_read as jest.Mock).mockResolvedValue(editArticle);
-    (ArticleApi.patch as jest.Mock).mockResolvedValue({});
-    (ArticleApi.create as jest.Mock).mockResolvedValue({});
+    (ArticleApi.patch as jest.Mock).mockImplementation(async (id, fields) => ({ ...editArticle, ...fields, id, detail: { content: fields.content } }));
+    (ArticleApi.create as jest.Mock).mockImplementation(async fields => ({ ...fields, id: 81, detail: { content: fields.content } }));
     (ArticleApi.revisions as jest.Mock).mockResolvedValue([]);
     (ArticleApi.restoreRevision as jest.Mock).mockResolvedValue(editArticle);
     (MosAPI.getList as jest.Mock).mockResolvedValue({
@@ -309,6 +309,7 @@ describe('ArticleWrite', () => {
 
     await waitFor(() => expect(ArticleApi.get_no_read).toHaveBeenCalledWith(42));
     await waitFor(() => expect(screen.getByPlaceholderText('添加标题')).toHaveValue('Old title'));
+    fireEvent.click(screen.getByText('链接、摘要、SEO 与分享设置'));
     expect(screen.getByPlaceholderText('自定义链接 slug')).toHaveValue('old-title');
     expect(screen.getByPlaceholderText('用于文章列表和分享预览，留空则自动从正文生成')).toHaveValue('Old summary');
     expect(screen.getByPlaceholderText('用于文章列表和分享预览，留空则自动从正文生成')).toHaveAttribute('maxlength', '255');
@@ -324,6 +325,28 @@ describe('ArticleWrite', () => {
     expect(mockSetTheme).toHaveBeenCalledWith('classic', 'light');
   });
 
+  test('puts the body directly after the title and keeps optional metadata in one native disclosure', async () => {
+    mockDeferEditor = true;
+    await renderArticleWrite();
+    const title = screen.getByLabelText('文章标题');
+    const body = screen.getByRole('textbox', { name: '文章正文' });
+    const summaryToggle = screen.getByText('链接、摘要、SEO 与分享设置');
+    const options = summaryToggle.closest('details')!;
+    expect(title.nextElementSibling).toBe(body);
+    expect(body.compareDocumentPosition(options) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(summaryToggle.tagName).toBe('SUMMARY');
+    expect(options.open).toBe(false);
+    expect(screen.getByLabelText('SEO 标题')).not.toBeVisible();
+    fireEvent.click(summaryToggle);
+    expect(options.open).toBe(true);
+    fireEvent.change(screen.getByLabelText('SEO 标题'), { target: { value: 'Search result title' } });
+    fireEvent.click(summaryToggle);
+    expect(options.open).toBe(false);
+    fireEvent.click(summaryToggle);
+    expect(screen.getByLabelText('SEO 标题')).toHaveValue('Search result title');
+    expect(screen.getByRole('textbox', { name: '文章正文' })).toBe(body);
+  });
+
   test('patches edited article with updated title, status, time, comments, tags and category', async () => {
     mockParams = { id: '42' };
 
@@ -331,6 +354,7 @@ describe('ArticleWrite', () => {
 
     await waitFor(() => expect(screen.getByPlaceholderText('添加标题')).toHaveValue('Old title'));
     fireEvent.change(screen.getByPlaceholderText('添加标题'), { target: { value: 'Updated title' } });
+    fireEvent.click(screen.getByText('链接、摘要、SEO 与分享设置'));
     fireEvent.change(screen.getByPlaceholderText('自定义链接 slug'), { target: { value: 'updated-title' } });
     fireEvent.change(screen.getByPlaceholderText('用于文章列表和分享预览，留空则自动从正文生成'), { target: { value: 'Updated summary' } });
     fireEvent.change(screen.getByLabelText('SEO 标题'), { target: { value: 'Search title' } });
@@ -374,6 +398,7 @@ describe('ArticleWrite', () => {
 
     await waitFor(() => expect(TagApi.getList).toHaveBeenCalled());
     fireEvent.change(screen.getByPlaceholderText('添加标题'), { target: { value: 'New article' } });
+    fireEvent.click(screen.getByText('链接、摘要、SEO 与分享设置'));
     fireEvent.change(screen.getByPlaceholderText('自定义链接 slug'), { target: { value: 'new-article' } });
     fireEvent.change(screen.getByPlaceholderText('用于文章列表和分享预览，留空则自动从正文生成'), { target: { value: 'New summary' } });
     fireEvent.click(screen.getByText('select status'));
@@ -436,16 +461,130 @@ describe('ArticleWrite', () => {
     ));
   });
 
-  test('saves a new article as draft with status override', async () => {
-    await renderArticleWrite();
+  test('saves a new draft twice and publishes the same article without losing the editing position', async () => {
+    mockDeferEditor = true;
+    const router = await renderArticleWrite();
+    fireEvent.change(screen.getByLabelText('文章标题'), { target: { value: 'Draft article' } });
+    const body = screen.getByRole('textbox', { name: '文章正文' }) as HTMLTextAreaElement;
+    act(() => body.focus());
+    fireEvent.change(body, { target: { value: 'First paragraph' } });
+    body.setSelectionRange(3, 7);
+    const save = screen.getByRole('button', { name: '保存草稿' });
+    act(() => save.focus());
+    fireEvent.click(save);
 
-    fireEvent.change(screen.getByPlaceholderText('添加标题'), { target: { value: 'Draft article' } });
-    fireEvent.click(screen.getByText('保存草稿'));
+    expect(await screen.findByText(/草稿已保存/)).toBeVisible();
+    expect(router.state.location.pathname).toBe('/admin/article/write/81');
+    expect(router.state.historyAction).toBe('REPLACE');
+    expect(screen.getByRole('textbox', { name: '文章正文' })).toBe(body);
+    await waitFor(() => expect(body).toHaveFocus());
+    expect([body.selectionStart, body.selectionEnd]).toEqual([3, 7]);
+    expect(ArticleApi.get_no_read).not.toHaveBeenCalled();
+    expect(TagApi.getList).toHaveBeenCalledTimes(1);
+    expect(ArticleApi.create).toHaveBeenCalledWith(expect.objectContaining({
+      title: 'Draft article', content: 'First paragraph', status: 4,
+    }), 'writer');
 
-    await waitFor(() => expect(ArticleApi.create).toHaveBeenCalledWith(expect.objectContaining({
-      title: 'Draft article',
-      status: 4,
-    }), 'writer'));
+    fireEvent.change(body, { target: { value: 'First paragraph and second paragraph' } });
+    expect(screen.getByRole('status')).toHaveTextContent('有未保存修改');
+    await act(() => router.navigate(-1));
+    expect(screen.getByRole('dialog', { name: '离开文章编辑页？' })).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: '继续编辑' }));
+    fireEvent.click(save);
+    expect(await screen.findByText(/草稿已保存/)).toBeVisible();
+    expect(ArticleApi.patch).toHaveBeenLastCalledWith(81, expect.objectContaining({
+      content: 'First paragraph and second paragraph', status: 4,
+    }), 'writer');
+
+    fireEvent.click(screen.getByRole('button', { name: '立即发布' }));
+    expect(await screen.findByRole('heading', { name: '文章列表' })).toBeVisible();
+    expect(ArticleApi.patch).toHaveBeenLastCalledWith(81, expect.objectContaining({
+      content: 'First paragraph and second paragraph', status: 1,
+    }), 'writer');
+    expect(ArticleApi.create).toHaveBeenCalledTimes(1);
+  });
+
+  test('reopens a saved draft by its URL and starts a separate blank article when requested', async () => {
+    const router = await renderArticleWrite();
+    fireEvent.change(screen.getByLabelText('文章标题'), { target: { value: 'My draft' } });
+    mockRichText = 'Body';
+    fireEvent.click(screen.getByRole('button', { name: '保存草稿' }));
+    await screen.findByText(/草稿已保存/);
+    await act(() => router.navigate('/admin/article/write'));
+    expect(screen.getByLabelText('文章标题')).toHaveValue('');
+    expect(mockRichText).toBe('');
+
+    (ArticleApi.get_no_read as jest.Mock).mockResolvedValueOnce({ ...editArticle, id: 81, status: 4, title: 'My draft' });
+    await act(() => router.navigate(-1));
+    expect(ArticleApi.get_no_read).toHaveBeenCalledWith(81);
+    expect(screen.getByLabelText('文章标题')).toHaveValue('My draft');
+    fireEvent.change(screen.getByLabelText('文章标题'), { target: { value: 'Edited again' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存草稿' }));
+    await screen.findByText(/草稿已保存/);
+    expect(router.state.location.pathname).toBe('/admin/article/write/81');
+    expect(ArticleApi.patch).toHaveBeenCalledWith(81, expect.objectContaining({ title: 'Edited again', status: 4 }), 'writer');
+    expect(ArticleApi.create).toHaveBeenCalledTimes(1);
+  });
+
+  test.each(['missing-id', 'lost-response'])('requires checking an uncertain creation (%s) before another POST', async reason => {
+    if (reason === 'missing-id') (ArticleApi.create as jest.Mock).mockResolvedValueOnce({});
+    else (ArticleApi.create as jest.Mock).mockRejectedValueOnce({ isAxiosError: true, request: {}, code: 'ECONNABORTED' });
+    const router = await renderArticleWrite();
+    fireEvent.change(screen.getByLabelText('文章标题'), { target: { value: 'Uncertain draft' } });
+    mockRichText = 'Keep this body';
+    fireEvent.click(screen.getByRole('button', { name: '保存草稿' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('未能确认草稿是否已创建');
+    expect(screen.getByRole('link', { name: '在新标签页核对文章' })).toHaveAttribute('target', '_blank');
+    expect(screen.getByRole('button', { name: '保存草稿' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '立即发布' })).toBeDisabled();
+    expect(ArticleApi.create).toHaveBeenCalledTimes(1);
+
+    await act(() => router.navigate(-1));
+    fireEvent.click(screen.getByRole('button', { name: '离开编辑页' }));
+    await screen.findByRole('heading', { name: '文章列表' });
+    await act(() => router.navigate('/admin/article/write'));
+    expect(screen.getByRole('alert')).toHaveTextContent('未能确认草稿是否已创建');
+    expect(screen.getByLabelText('文章标题')).toHaveValue('Uncertain draft');
+    expect(mockRichText).toBe('Keep this body');
+    fireEvent.click(screen.getByRole('button', { name: '已核对，没有这篇草稿' }));
+    fireEvent.click(screen.getByRole('button', { name: '保存草稿' }));
+    expect(await screen.findByText(/草稿已保存/)).toBeVisible();
+    expect(router.state.location.pathname).toBe('/admin/article/write/81');
+    expect(ArticleApi.create).toHaveBeenCalledTimes(2);
+  });
+
+  test('removes the checked local copy when the author has found the server draft', async () => {
+    (ArticleApi.create as jest.Mock).mockRejectedValueOnce({ isAxiosError: true, request: {}, code: 'ECONNABORTED' });
+    const router = await renderArticleWrite();
+    fireEvent.change(screen.getByLabelText('文章标题'), { target: { value: 'Found remotely' } });
+    mockRichText = 'Local copy';
+    fireEvent.click(screen.getByRole('button', { name: '保存草稿' }));
+    await screen.findByRole('alert');
+    fireEvent.click(screen.getByRole('button', { name: '已找到，清除本地副本' }));
+    expect(Modal.confirm).toHaveBeenCalledWith(expect.objectContaining({ autoFocusButton: 'cancel' }));
+    expect(await screen.findByRole('heading', { name: '文章列表' })).toBeVisible();
+    await act(() => router.navigate('/admin/article/write'));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('文章标题')).toHaveValue('');
+    expect(mockRichText).toBe('');
+    expect(ArticleApi.create).toHaveBeenCalledTimes(1);
+  });
+
+  test.each(['new', 'existing'])('finishes a requested departure once the %s draft save is confirmed', async kind => {
+    mockParams = kind === 'existing' ? { id: '42' } : {};
+    const draft = { ...editArticle, status: 4 };
+    (ArticleApi.get_no_read as jest.Mock).mockResolvedValue(draft);
+    let finish!: (result: typeof draft) => void;
+    const request = kind === 'existing' ? ArticleApi.patch : ArticleApi.create;
+    (request as jest.Mock).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const router = await renderArticleWrite();
+    fireEvent.change(screen.getByLabelText('文章标题'), { target: { value: 'Edited' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存草稿' }));
+    await act(() => router.navigate(-1));
+    expect(screen.getByRole('dialog', { name: '正在保存文章' })).toBeVisible();
+    await act(async () => finish({ ...draft, title: 'Edited' }));
+    expect(await screen.findByRole('heading', { name: '文章列表' })).toBeVisible();
+    expect(request).toHaveBeenCalledTimes(1);
   });
 
   test('offers only supported publish statuses for new articles', async () => {
@@ -556,18 +695,19 @@ describe('ArticleWrite', () => {
 
   test('saves plain text while rich editor assets are pending and retains it after a failed save', async () => {
     mockDeferEditor = true;
-    (ArticleApi.create as jest.Mock).mockRejectedValueOnce(new Error('断开连接'));
+    (ArticleApi.create as jest.Mock).mockRejectedValueOnce({ code: 4000, msg: '请补全标题' });
     await renderArticleWrite();
     const body = screen.getByRole('textbox', { name: '文章正文' });
     fireEvent.change(body, { target: { value: 'Offline body' } });
     fireEvent.click(screen.getByRole('button', { name: '保存草稿' }));
     await waitFor(() => expect(notification.error).toHaveBeenCalledWith({
-      message: '保存失败', description: '断开连接',
+      message: '保存失败', description: '请补全标题',
     }));
     expect(body).toHaveValue('Offline body');
     expect(localStorage.getItem(draftBodyKey)).toBe('Offline body');
+    fireEvent.change(screen.getByLabelText('文章标题'), { target: { value: 'Valid title' } });
     fireEvent.click(screen.getByRole('button', { name: '保存草稿' }));
-    await screen.findByRole('heading', { name: '文章列表' });
+    expect(await screen.findByText(/草稿已保存/)).toBeVisible();
     expect(ArticleApi.create).toHaveBeenLastCalledWith(expect.objectContaining({ content: 'Offline body' }), 'writer');
     expect(localStorage.getItem(draftBodyKey)).toBeNull();
     await act(async () => mockReady());
@@ -597,7 +737,7 @@ describe('ArticleWrite', () => {
     });
     try {
       fireEvent.click(screen.getByRole('button', { name: '保存草稿' }));
-      expect(await screen.findByRole('heading', { name: '文章列表' })).toBeVisible();
+      expect(await screen.findByText(/草稿已保存/)).toBeVisible();
       expect(ArticleApi.create).toHaveBeenCalledTimes(1);
       expect(notification.error).not.toHaveBeenCalled();
       expect(notification.warning).toHaveBeenCalledWith({ message: '浏览器未能清理本地草稿' });
@@ -647,7 +787,7 @@ describe('ArticleWrite', () => {
     expect(mockRichText).toBe('Final words');
     fireEvent.click(screen.getByRole('button', { name: '保存草稿' }));
     expect(ArticleApi.create).toHaveBeenCalledWith(expect.objectContaining({ content: 'Final words' }), 'writer');
-    await screen.findByRole('heading', { name: '文章列表' });
+    expect(await screen.findByText(/草稿已保存/)).toBeVisible();
   });
 
   test('inserts selected media into editor', async () => {
@@ -697,15 +837,15 @@ describe('ArticleWrite', () => {
   });
 
   test('a confirmed save returning after an account switch retains the originating draft', async () => {
-    let finish!: () => void;
-    (ArticleApi.create as jest.Mock).mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+    let finish!: (result: { id: number }) => void;
+    (ArticleApi.create as jest.Mock).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
     await renderArticleWrite();
     fireEvent.change(screen.getByLabelText('文章标题'), { target: { value: 'Original draft' } });
     mockRichText = 'Original body';
     fireEvent.click(screen.getByRole('button', { name: '保存草稿' }));
     expect(ArticleApi.create).toHaveBeenCalledTimes(1);
     localStorage.setItem('user', JSON.stringify({ name: 'next', token: 'second' }));
-    await act(async () => finish());
+    await act(async () => finish({ id: 81 }));
     expect(screen.getByRole('status')).toHaveTextContent('文章已保存到原账号');
     expect(localStorage.getItem(draftBodyKey)).toBe('Original body');
     expect(localStorage.getItem('articleEditCache:writer')).toContain('Original draft');

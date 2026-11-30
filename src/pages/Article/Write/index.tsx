@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect } from 'react';
 import dayjs from 'dayjs';
 import Vditor from 'vditor';
-import { useBlocker, useParams, useNavigate } from 'react-router-dom';
+import { isAxiosError, isCancel } from 'axios';
+import { useBlocker, useLocation, useParams, useNavigate } from 'react-router-dom';
 import { useSafeState } from 'ahooks';
 import {
   Layout,
@@ -49,7 +50,7 @@ import { useAdminTheme } from '@/themeContext';
 import { getAuthHeaders, getCurrentUser } from '@/utils/myaxios';
 import { useLogoutGuard } from '@/components/Main/logoutGuard';
 
-import { currentDraft, draftStorageKeys, hasLegacyDraft, recoverLegacyDraft } from './draftStorage';
+import { clearCurrentDraft, currentDraft, draftStorageKeys, hasLegacyDraft, hasUnconfirmedDraft, recoverLegacyDraft, recordUnconfirmedDraft } from './draftStorage';
 import s from './index.module.scss';
 import './index.scss';
 
@@ -70,7 +71,8 @@ const isMediaImage = (file: File) => isAssetTypeAnImage(getFileExtension(file));
 const getErrorMessage = (error: any) =>
   error?.response?.data?.msg || error?.msg || error?.message || '请稍后重试';
 
-const ArticleWrite: React.FC<{ article_id?: number }> = ({ article_id }) => {
+const ArticleWrite: React.FC<{ article_id?: number; entryKey: string }> = ({ article_id, entryKey }) => {
+  const currentId = React.useRef(article_id);
   const navigate = useNavigate();
   const { theme } = useAdminTheme();
   const [vditor, setVd] = React.useState<Vditor>();
@@ -79,12 +81,16 @@ const ArticleWrite: React.FC<{ article_id?: number }> = ({ article_id }) => {
   const plainEditor = React.useRef<HTMLTextAreaElement>(null);
   const plainChosen = React.useRef(false);
   const titleInput = React.useRef<HTMLInputElement>(null);
+  const draftButton = React.useRef<HTMLButtonElement>(null);
+  const focusAfterDraftSave = React.useRef(false);
   const lastField = React.useRef<HTMLElement | null>(null);
   const restoreFieldFocus = React.useRef(false);
   const richVisible = React.useRef(false);
   const [editorAccount] = React.useState<string>(() => getCurrentUser().name || '');
   const [draftKeys] = React.useState(() => draftStorageKeys(editorAccount));
   const [accountChanged, setAccountChanged] = useSafeState(false);
+  const [unconfirmedDraft, setUnconfirmedDraft] = useSafeState(() => !article_id && hasUnconfirmedDraft(draftKeys));
+  const [draftSavedAt, setDraftSavedAt] = useSafeState('');
   const draftTimer = React.useRef<number | undefined>(undefined);
   const [draft] = React.useState(() => currentDraft(article_id ? null : draftKeys));
   const [legacyAvailable, setLegacyAvailable] = React.useState(() => !article_id && hasLegacyDraft(draftKeys));
@@ -119,7 +125,7 @@ const ArticleWrite: React.FC<{ article_id?: number }> = ({ article_id }) => {
   const [articleDetail, setArticleDetail] = useSafeState<article | undefined>();
   const [savedStatus, setSavedStatus] = useSafeState<number>();
 
-  const getEditArticle = () => article_id ? articleDetail : articleEditCache;
+  const getEditArticle = () => articleDetail || articleEditCache;
   const articleUnavailable = Boolean(article_id && (!articleDetail || articleLoading || articleLoadError));
   const blocker = useBlocker(({ currentLocation, nextLocation }) => {
     if (saved.current) return false;
@@ -214,13 +220,13 @@ const ArticleWrite: React.FC<{ article_id?: number }> = ({ article_id }) => {
   }, []);
 
   const cacheBody = useCallback((value: string) => {
-    if (article_id || !draftKeys) return;
+    if (currentId.current || !draftKeys) return;
     try {
       localStorage.setItem(draftKeys.body, value);
     } catch {
       // The navigation guard also protects edits when browser storage is unavailable.
     }
-  }, [article_id, draftKeys]);
+  }, [draftKeys]);
 
   const checkAccount = useCallback(() => {
     const session = getCurrentUser();
@@ -259,14 +265,13 @@ const ArticleWrite: React.FC<{ article_id?: number }> = ({ article_id }) => {
   };
 
   const loadArticle = useCallback(async () => {
-    if (!article_id) {
-      return;
-    }
+    const id = currentId.current;
+    if (!id) return;
     setArticleLoading(true);
     setArticleLoadError('');
     setArticleDetail(undefined);
     try {
-      const data = await ArticleApi.get_no_read(article_id) as any;
+      const data = await ArticleApi.get_no_read(id) as any;
       if (!active.current) return;
       setArticleDetail(data);
       setSavedStatus(data.status);
@@ -276,7 +281,7 @@ const ArticleWrite: React.FC<{ article_id?: number }> = ({ article_id }) => {
     } finally {
       if (active.current) setArticleLoading(false);
     }
-  }, [article_id, replaceBody, setArticleDetail, setArticleLoadError, setArticleLoading, setSavedStatus]);
+  }, [replaceBody, setArticleDetail, setArticleLoadError, setArticleLoading, setSavedStatus]);
 
   const buildTree = useCallback(
     (data: any) => {
@@ -306,47 +311,96 @@ const ArticleWrite: React.FC<{ article_id?: number }> = ({ article_id }) => {
     [setCategoryTree]
   );
 
+  const updateUnconfirmedDraft = (unconfirmed: boolean) => {
+    setUnconfirmedDraft(unconfirmed);
+    recordUnconfirmedDraft(draftKeys, unconfirmed);
+  };
+
+  const finishCheckedDraft = () => {
+    if (!draftKeys || !checkAccount()) return;
+    Modal.confirm({
+      title: '清除已核对的本地草稿？',
+      content: '请先核对列表中已保存的文章。此页的本地副本和之后输入的文字都会清除。',
+      okText: '清除本地副本',
+      cancelText: '继续核对',
+      autoFocusButton: 'cancel',
+      onOk: () => {
+        if (!active.current || !checkAccount()) return;
+        try {
+          clearCurrentDraft(draftKeys);
+        } catch {
+          notification.error({ message: '未能清除本地副本，编辑内容仍保留在此页' });
+          return;
+        }
+        window.clearTimeout(draftTimer.current);
+        updateUnconfirmedDraft(false);
+        dirtyRef.current = false;
+        setDirty(false);
+        navigate('/admin/article/all');
+      },
+    });
+  };
+
   const saveArticle = async (status: number) => {
-    if (savingRef.current || saved.current || !checkAccount()) {
-      return;
-    }
-    if (article_id && (!articleDetail || articleLoading || articleLoadError)) {
+    if (savingRef.current || saved.current || unconfirmedDraft || !checkAccount()) return;
+    const id = currentId.current;
+    if (id && (!articleDetail || articleLoading || articleLoadError)) {
       notification.error({ message: '文章尚未加载完成，请重试' });
       return;
     }
-    let data: articleRequest = {
+    const fields = getEditArticle();
+    const data: articleRequest = {
+      ...fields,
       content: getEditorContent(),
       content_format: getContentFormat(),
+      post_time: fields?.post_time || undefined,
+      tag_uids: fields?.tags?.map(item => item.uid) || [],
       status,
     };
+    const keepWriting = status === 4 && (!id || savedStatus === 4);
     savingRef.current = true;
     setSaving(status === 4 ? 'draft' : 'publish');
     try {
-      if (article_id) {
-        const tag_uids = articleDetail?.tags?.map((item) => item.uid) || [];
-        data = { ...articleDetail, ...data, tag_uids };
-        await ArticleApi.patch(article_id, data, editorAccount);
-        notification.success({ message: '更新成功' });
-      } else {
-        const tag_uids = articleEditCache.tags?.map((item) => item.uid) || [];
-        data = { ...articleEditCache, ...data, tag_uids };
+      if (!id) {
         cacheBody(data.content || '');
-        await ArticleApi.create(data, editorAccount);
+        if (keepWriting) recordUnconfirmedDraft(draftKeys, true);
+      }
+      const result = id
+        ? await ArticleApi.patch(id, data, editorAccount)
+        : await ArticleApi.create(data, editorAccount);
+      const sameAccount = checkAccount();
+      if (keepWriting && !id && (!Number.isSafeInteger(result?.id) || result.id < 1)) {
+        updateUnconfirmedDraft(true);
+        return;
+      }
+      if (!id) {
         window.clearTimeout(draftTimer.current);
-        if (draftKeys && checkAccount()) {
+        if (draftKeys && sameAccount) {
+          if (keepWriting) recordUnconfirmedDraft(draftKeys, false);
           try {
-            localStorage.removeItem(draftKeys.metadata);
-            localStorage.removeItem(draftKeys.body);
+            clearCurrentDraft(draftKeys);
           } catch {
             notification.warning({ message: '浏览器未能清理本地草稿' });
           }
         }
-        notification.success({ message: '保存成功' });
       }
       dirtyRef.current = false;
-      saved.current = true;
       setDirty(false);
-      if (active.current && checkAccount()) {
+      if (keepWriting && active.current && sameAccount) {
+        if (typeof result?.detail?.content === 'string' && result.detail.content !== data.content) {
+          replaceBody(result.detail.content);
+        }
+        // Leave automatic summaries and publication dates unset until the author supplies them.
+        setArticleDetail({ ...result, summary: data.summary || '', post_time: data.post_time || '' });
+        setSavedStatus(4);
+        setDraftSavedAt(dayjs().format('HH:mm'));
+        focusAfterDraftSave.current = true;
+        if (!id) currentId.current = result.id;
+        return;
+      }
+      saved.current = true;
+      notification.success({ message: id ? '更新成功' : '保存成功' });
+      if (active.current && sameAccount) {
         navigate('/admin/article/all');
       } else {
         savingRef.current = false;
@@ -354,10 +408,17 @@ const ArticleWrite: React.FC<{ article_id?: number }> = ({ article_id }) => {
       }
     } catch (error) {
       checkAccount();
-      notification.error({
-        message: article_id ? '更新失败' : '保存失败',
-        description: getErrorMessage(error),
-      });
+      if (!id && status === 4 && isAxiosError(error) && !isCancel(error) &&
+        ((error.request && !error.response) || (error.response?.status ?? 0) >= 500)) {
+        updateUnconfirmedDraft(true);
+      } else {
+        if (!id && keepWriting) recordUnconfirmedDraft(draftKeys, false);
+        setDraftSavedAt('');
+        notification.error({
+          message: id ? '更新失败' : '保存失败',
+          description: getErrorMessage(error),
+        });
+      }
     } finally {
       if (!saved.current) {
         savingRef.current = false;
@@ -365,6 +426,31 @@ const ArticleWrite: React.FC<{ article_id?: number }> = ({ article_id }) => {
       }
     }
   };
+
+  useEffect(() => {
+    if (!focusAfterDraftSave.current || !article_id || saving) return;
+    const frame = requestAnimationFrame(() => {
+      focusAfterDraftSave.current = false;
+      if (!active.current || accountChanged || confirmLogout || blocker.state === 'blocked') return;
+      const focused = document.activeElement;
+      if (focused && focused !== document.body && focused !== lastField.current &&
+        focused !== draftButton.current && focused.id !== 'admin-content') return;
+      const last = lastField.current;
+      const collapsedField = last?.closest('details:not([open])') && last.tagName !== 'SUMMARY';
+      const target = last?.isConnected && !last.closest('[hidden], [inert]') && !collapsedField ? last : titleInput.current;
+      target?.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [article_id, saving, draftSavedAt, accountChanged, confirmLogout, blocker.state]);
+
+  useEffect(() => {
+    if (!draftSavedAt || saving || dirty || accountChanged) return;
+    if (blocker.state === 'blocked') {
+      blocker.proceed();
+    } else if (blocker.state === 'unblocked' && !article_id && currentId.current) {
+      navigate(`/admin/article/write/${currentId.current}`, { replace: true, state: { draftEntryKey: entryKey } });
+    }
+  }, [draftSavedAt, saving, dirty, accountChanged, blocker, article_id, entryKey, navigate]);
 
   const loadMediaFiles = async (name = '', current = 1, pageSize = 20) => {
     const version = ++mediaRequest.current;
@@ -450,6 +536,7 @@ const ArticleWrite: React.FC<{ article_id?: number }> = ({ article_id }) => {
           }
           setArticleDetail(restored);
           setSavedStatus(restored.status);
+          setDraftSavedAt('');
           replaceBody(restored?.detail?.content || '');
           dirtyRef.current = false;
           setDirty(false);
@@ -512,7 +599,7 @@ const ArticleWrite: React.FC<{ article_id?: number }> = ({ article_id }) => {
     syncEditorViewport();
     const persistBody = () => {
       window.clearTimeout(draftTimer.current);
-      if (!article_id && dirtyRef.current) {
+      if (!currentId.current && dirtyRef.current) {
         cacheBody(editorRef.current && richVisible.current
           ? editorRef.current.getValue() : body.current);
       }
@@ -536,7 +623,7 @@ const ArticleWrite: React.FC<{ article_id?: number }> = ({ article_id }) => {
       editorRef.current?.destroy();
       editorRef.current = null;
     };
-  }, [loadArticle, article_id, setTagData, buildTree, cacheBody, checkAccount, editorAccount]);
+  }, [loadArticle, setTagData, buildTree, cacheBody, checkAccount, editorAccount]);
 
   useEffect(() => {
     vditor?.setTheme(
@@ -598,17 +685,31 @@ const ArticleWrite: React.FC<{ article_id?: number }> = ({ article_id }) => {
           <Button onClick={recoverDraft}>恢复旧版草稿到当前账号</Button>
         </div>
       )}
+      {unconfirmedDraft && !accountChanged && (
+        <div className={s.articleLoadError} role="alert">
+          <Space wrap>
+            <span>未能确认草稿是否已创建，当前内容已保留。</span>
+            <a href="/admin/article/all" target="_blank" rel="noreferrer">在新标签页核对文章</a>
+            <Button onClick={() => { if (checkAccount()) updateUnconfirmedDraft(false); }}>已核对，没有这篇草稿</Button>
+            <Button onClick={finishCheckedDraft}>已找到，清除本地副本</Button>
+          </Space>
+        </div>
+      )}
       <div className={s.primaryActions}>
+        {!saved.current && !saving && !unconfirmedDraft && (dirty || draftSavedAt) && (
+          <span role="status" className={s.autoSaveText}>{dirty ? '有未保存修改' : `草稿已保存 ${draftSavedAt}`}</span>
+        )}
         <button
+          ref={draftButton}
           className={s.savePost}
-          disabled={Boolean(saving) || saved.current || articleUnavailable || accountChanged}
+          disabled={Boolean(saving) || saved.current || unconfirmedDraft || articleUnavailable || accountChanged}
           aria-busy={saving === 'draft'}
           onClick={() => void saveArticle(4)}>
           {saving === 'draft' ? '正在保存草稿…' : previouslyPublished ? '转为草稿' : '保存草稿'}
         </button>
         <button
           className={s.postSubmit}
-          disabled={Boolean(saving) || saved.current || articleUnavailable || accountChanged}
+          disabled={Boolean(saving) || saved.current || unconfirmedDraft || articleUnavailable || accountChanged}
           aria-busy={saving === 'publish'}
           onClick={() => void saveArticle(publishStatus)}>
           {saving === 'publish' ? '正在保存…' : publishLabel}
@@ -629,64 +730,6 @@ const ArticleWrite: React.FC<{ article_id?: number }> = ({ article_id }) => {
           onChange={(event) => {
             setEditArticle({ title: event.target.value });
           }}></input>
-        <input
-          placeholder="自定义链接 slug"
-          aria-label="自定义链接 slug"
-          className={s.articleSlug}
-          value={getEditArticle()?.slug || ''}
-          onChange={(event) => {
-            setEditArticle({ slug: event.target.value });
-          }}
-        />
-        <section className={s.summarySection} aria-labelledby="article-summary-label">
-          <div className={s.summaryHeading}>
-            <label id="article-summary-label" htmlFor="article-summary">文章摘要</label>
-            <span>用于列表与分享预览</span>
-          </div>
-          <Input.TextArea
-            id="article-summary"
-            placeholder="用于文章列表和分享预览，留空则自动从正文生成"
-            value={getEditArticle()?.summary || ''}
-            maxLength={255}
-            showCount
-            autoSize={{ minRows: 3, maxRows: 5 }}
-            onChange={(event) => setEditArticle({ summary: event.target.value })}
-          />
-          <div className={s.summaryPreview} aria-label="列表和分享摘要预览">
-            <span>列表 / 分享摘要预览</span>
-            <strong>{getEditArticle()?.title?.trim() || '文章标题预览'}</strong>
-            <p>{getEditArticle()?.summary?.trim() || '留空后将自动从正文提取摘要。'}</p>
-          </div>
-        </section>
-        <section className={s.summarySection} aria-labelledby="article-seo-label">
-          <div className={s.summaryHeading}>
-            <label id="article-seo-label">搜索与分享</label>
-            <span>留空时使用文章标题、摘要与站点分享图</span>
-          </div>
-          <Input
-            aria-label="SEO 标题"
-            placeholder="SEO 标题"
-            maxLength={160}
-            value={(getEditArticle() as any)?.seo_title || ''}
-            onChange={(event) => setEditArticle({ seo_title: event.target.value })}
-          />
-          <Input.TextArea
-            aria-label="SEO 描述"
-            placeholder="SEO 描述"
-            maxLength={255}
-            showCount
-            autoSize={{ minRows: 2, maxRows: 4 }}
-            value={(getEditArticle() as any)?.seo_description || ''}
-            onChange={(event) => setEditArticle({ seo_description: event.target.value })}
-          />
-          <Input
-            aria-label="分享图地址"
-            placeholder="分享图地址，例如 /storage/share.jpg"
-            maxLength={512}
-            value={(getEditArticle() as any)?.share_image || ''}
-            onChange={(event) => setEditArticle({ share_image: event.target.value })}
-          />
-        </section>
         <textarea
           ref={plainEditor}
           aria-label="文章正文"
@@ -714,7 +757,6 @@ const ArticleWrite: React.FC<{ article_id?: number }> = ({ article_id }) => {
           {article_id && <Button onClick={openRevisionHistory}>版本历史</Button>}
           <span className={s.autoSaveText}>
             {lastEditedAt ? `最近编辑 ${lastEditedAt}` : '等待编辑'}
-            {dirty ? ' · 有未保存修改' : ''}
           </span>
           {canSwitchEditor && !vditor && getContentFormat() === 'markdown' && (
             <Button onClick={() => {
@@ -727,6 +769,69 @@ const ArticleWrite: React.FC<{ article_id?: number }> = ({ article_id }) => {
             }}>使用 Markdown 编辑器</Button>
           )}
         </Space>
+        <details className={s.articleOptions}>
+          <summary>链接、摘要、SEO 与分享设置</summary>
+          <label htmlFor="article-slug" className={s.slugLabel}>自定义链接</label>
+          <input
+            id="article-slug"
+            placeholder="自定义链接 slug"
+            aria-label="自定义链接 slug"
+            className={s.articleSlug}
+            value={getEditArticle()?.slug || ''}
+            onChange={(event) => {
+              setEditArticle({ slug: event.target.value });
+            }}
+          />
+          <section className={s.summarySection} aria-labelledby="article-summary-label">
+            <div className={s.summaryHeading}>
+              <label id="article-summary-label" htmlFor="article-summary">文章摘要</label>
+              <span>用于列表与分享预览</span>
+            </div>
+            <Input.TextArea
+              id="article-summary"
+              placeholder="用于文章列表和分享预览，留空则自动从正文生成"
+              value={getEditArticle()?.summary || ''}
+              maxLength={255}
+              showCount
+              autoSize={{ minRows: 3, maxRows: 5 }}
+              onChange={(event) => setEditArticle({ summary: event.target.value })}
+            />
+            <div className={s.summaryPreview} aria-label="列表和分享摘要预览">
+              <span>列表 / 分享摘要预览</span>
+              <strong>{getEditArticle()?.title?.trim() || '文章标题预览'}</strong>
+              <p>{getEditArticle()?.summary?.trim() || '留空后将自动从正文提取摘要。'}</p>
+            </div>
+          </section>
+          <section className={s.summarySection} aria-labelledby="article-seo-label">
+            <div className={s.summaryHeading}>
+              <label id="article-seo-label">搜索与分享</label>
+              <span>留空时使用文章标题、摘要与站点分享图</span>
+            </div>
+            <Input
+              aria-label="SEO 标题"
+              placeholder="SEO 标题"
+              maxLength={160}
+              value={(getEditArticle() as any)?.seo_title || ''}
+              onChange={(event) => setEditArticle({ seo_title: event.target.value })}
+            />
+            <Input.TextArea
+              aria-label="SEO 描述"
+              placeholder="SEO 描述"
+              maxLength={255}
+              showCount
+              autoSize={{ minRows: 2, maxRows: 4 }}
+              value={(getEditArticle() as any)?.seo_description || ''}
+              onChange={(event) => setEditArticle({ seo_description: event.target.value })}
+            />
+            <Input
+              aria-label="分享图地址"
+              placeholder="分享图地址，例如 /storage/share.jpg"
+              maxLength={512}
+              value={(getEditArticle() as any)?.share_image || ''}
+              onChange={(event) => setEditArticle({ share_image: event.target.value })}
+            />
+          </section>
+        </details>
       </Content>
       <Sider
         className={s.sider}
@@ -1006,7 +1111,7 @@ const ArticleWrite: React.FC<{ article_id?: number }> = ({ article_id }) => {
         }
       }}
     >
-      {saving ? '请等待本次操作完成。' : '当前修改尚未保存到站点。'}
+      {saving ? '请等待本次操作完成。' : dirty || !draftSavedAt ? '当前修改尚未保存到站点。' : '草稿已保存到站点。'}
     </Modal>
     </div>
   );
@@ -1014,5 +1119,8 @@ const ArticleWrite: React.FC<{ article_id?: number }> = ({ article_id }) => {
 
 export default function ArticleWriteRoute() {
   const { id } = useParams();
-  return <ArticleWrite key={id || 'new'} article_id={id ? Number(id) : undefined} />;
+  const { key, state } = useLocation();
+  // Promoting a new draft replaces its URL while retaining this editor, selection and undo history.
+  const editorKey = id && !state?.draftEntryKey ? `article:${id}` : `draft:${state?.draftEntryKey || key}`;
+  return <ArticleWrite key={editorKey} article_id={id ? Number(id) : undefined} entryKey={key} />;
 }
