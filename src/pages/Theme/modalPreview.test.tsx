@@ -1,5 +1,5 @@
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 
 import ModalPreview from './modalPreview';
 import { ThemeApi } from '@/utils/apis/theme';
@@ -15,10 +15,10 @@ jest.mock('@/utils/apis/theme', () => ({
 
 jest.mock('antd', () => {
   const Input: any = (props: any) => <input {...props} />;
-  Input.Search = ({ value, onChange, onSearch }: any) => (
+  Input.Search = ({ value, onChange, onSearch, enterButton, 'aria-invalid': invalid }: any) => (
     <div>
-      <input aria-label="预览页面路径" value={value} onChange={onChange} />
-      <button type="button" onClick={() => onSearch(value)}>加载页面</button>
+      <input aria-label="预览页面路径" aria-invalid={invalid} value={value} onChange={onChange} />
+      <button type="button" onClick={() => onSearch(value)}>{enterButton}</button>
     </div>
   );
   return {
@@ -107,6 +107,48 @@ describe('ModalPreview', () => {
 
     fireEvent.click(screen.getByText('手机'));
     expect(container.querySelector('.theme-preview-viewport')).toHaveStyle({ maxWidth: '390px' });
+    expect(ThemeApi.previewToken).toHaveBeenCalledTimes(1);
+  });
+
+  test('preserves the previous preview on error and retries even when the generated URL is identical', async () => {
+    render(<ModalPreview open setOpen={jest.fn()} theme={theme} />);
+    const original = await screen.findByTitle('Clean Theme 预览');
+    fireEvent.load(original);
+    (ThemeApi.previewToken as jest.Mock).mockRejectedValueOnce(new Error('暂时离线'));
+    fireEvent.click(screen.getByText('加载页面'));
+    expect(await screen.findByRole('alert')).toHaveTextContent('暂时离线');
+    expect(original).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '重新加载' }));
+    await waitFor(() => expect(original).not.toBeInTheDocument());
+    const reloaded = screen.getByTitle('Clean Theme 预览');
+    expect(reloaded.getAttribute('src')).toBe(original.getAttribute('src'));
+    fireEvent.load(reloaded);
+    expect(screen.getByTestId('preview-spinner')).toHaveAttribute('data-spinning', 'false');
+  });
+
+  test('keeps the newest requested path when responses arrive out of order', async () => {
+    let resolveOld!: (value: unknown) => void;
+    (ThemeApi.previewToken as jest.Mock).mockImplementationOnce(() => new Promise(resolve => { resolveOld = resolve; }));
+    (ThemeApi.previewToken as jest.Mock).mockResolvedValueOnce({ preview_url: '/preview/archive' });
+    render(<ModalPreview open setOpen={jest.fn()} theme={theme} />);
+    fireEvent.change(screen.getByLabelText('预览页面路径'), { target: { value: '/archive' } });
+    fireEvent.click(screen.getByText('加载页面'));
+    const frame = await screen.findByTitle('Clean Theme 预览');
+    await act(async () => resolveOld({ preview_url: '/preview/home' }));
+    expect(frame).toHaveAttribute('src', '/preview/archive');
+    expect(screen.getByLabelText('预览页面路径')).toHaveValue('/archive');
+  });
+
+  test('keeps invalid paths editable and leaves the active preview visible', async () => {
+    render(<ModalPreview open setOpen={jest.fn()} theme={theme} />);
+    const frame = await screen.findByTitle('Clean Theme 预览');
+    const input = screen.getByLabelText('预览页面路径');
+    fireEvent.change(input, { target: { value: '//outside.example' } });
+    fireEvent.click(screen.getByText('加载页面'));
+    expect(input).toHaveValue('//outside.example');
+    expect(input).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByRole('alert')).toHaveTextContent('站内路径');
+    expect(frame).toBeInTheDocument();
     expect(ThemeApi.previewToken).toHaveBeenCalledTimes(1);
   });
 });

@@ -128,8 +128,8 @@ export class ArticleApi {
     static batch(params: articleBatchRequest) {
         return axios.post('articles/batch', params);
     }
-    static create(params: articleRequest) {
-        return axios.post('articles', params);
+    static create(params: articleRequest, expectedAccount?: string) {
+        return axios.post('articles', params, { expectedAccount });
     }
     static get(id: number) {
         return axios.get(`/articles/${id}`);
@@ -143,15 +143,15 @@ export class ArticleApi {
     static delete(id: number) {
         return axios.delete(`/articles/${id}`);
     }
-    static patch(id: number, params: articleRequest) {
+    static patch(id: number, params: articleRequest, expectedAccount?: string) {
         ArticleApi._set_param_default(params)
-        return axios.patch(`/articles/${id}`, params);
+        return axios.patch(`/articles/${id}`, params, { expectedAccount });
     }
     static revisions(id: number): Promise<articleRevision[]> {
         return axios.get<any, articleRevision[]>(`/articles/${id}/revisions`);
     }
-    static restoreRevision(id: number, revisionId: number): Promise<article> {
-        return axios.post<any, article>(`/articles/${id}/revisions/${revisionId}/restore`);
+    static restoreRevision(id: number, revisionId: number, expectedAccount?: string): Promise<article> {
+        return axios.post<any, article>(`/articles/${id}/revisions/${revisionId}/restore`, undefined, { expectedAccount });
     }
 
     static _set_param_default(params: articleRequest) {

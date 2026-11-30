@@ -1,20 +1,21 @@
 import React from "react";
-import { message, Popconfirm, Space, Button } from "antd";
-import { EditableProTable } from "@ant-design/pro-table";
-import type { ProColumns } from "@ant-design/pro-components";
+import { message, Popconfirm, Space, Button, Table } from "antd";
+import type { ColumnsType } from "antd/es/table";
 import { useRequest, useSafeState } from "ahooks";
 
 import { LinkAPI, Link } from "@/utils/apis/link";
 
-import ModalCreate from "./modalCreate";
+import LinkEditor from "./modalCreate";
 
 const LinkALL: React.FC = () => {
 
-  const [editableKeys, setEditableKeys] = useSafeState<React.Key[]>([]);
-  const [dataSource, setDataSource] = useSafeState<Link[]>();
-  const [openModalCreate, setOpenModalCreate] = useSafeState(false);
+  const [editor, setEditor] = useSafeState<{ link?: Link }>();
+  const [deleting, setDeleting] = useSafeState<number>();
+  const { data: dataSource = [], loading, error, mutate, run: refreshLinks } = useRequest(
+    () => LinkAPI.getAll().then((data: any): Link[] => data || [])
+  );
 
-  const columns: ProColumns<Link>[] = [
+  const columns: ColumnsType<Link> = [
     {
       title: '链接名称',
       dataIndex: 'name',
@@ -36,39 +37,40 @@ const LinkALL: React.FC = () => {
     {
       title: '操作',
       key: 'actions',
-      valueType: 'option',
-      render: (text, data, _, action) => (
+      render: (_, data) => (
         <Space size={"middle"}>
           <Button
             key="editable"
             type="link"
-            onClick={() => {
-              action?.startEditable?.(data.id)
-            }}
+            disabled={deleting !== undefined}
+            onClick={() => setEditor({ link: data })}
           >
             编辑
           </Button>
           <Popconfirm
-            title="确定删除?"
-            onConfirm={() => {
-              LinkAPI.delete(data.id).then(() => {
+            title={`删除友链“${data.name}”？`}
+            disabled={deleting !== undefined}
+            onConfirm={async () => {
+              if (deleting !== undefined) return;
+              setDeleting(data.id);
+              try {
+                await LinkAPI.delete(data.id);
+                mutate((links) => links?.filter((link) => link.id !== data.id));
                 message.success("删除成功");
-                runAsync();
-              })
+                refreshLinks();
+              } catch {
+                // The API interceptor displays the server's error; keep the row for a retry.
+              } finally {
+                setDeleting(undefined);
+              }
             }}
           >
-            <Button type="link" danger>删除</Button>
+            <Button type="link" danger loading={deleting === data.id} disabled={deleting !== undefined}>删除</Button>
           </Popconfirm>
         </Space>
       )
     }
   ]
-
-  const { runAsync, loading } = useRequest(
-    () => LinkAPI.getAll().then((data: any) => {
-      setDataSource(data)
-    })
-  )
 
   return (
     <div className="admin-table-page link-page">
@@ -79,33 +81,19 @@ const LinkALL: React.FC = () => {
         </div>
       </div>
       <div className="admin-toolbar">
-      <Button
-        onClick={() => setOpenModalCreate(true)}
-      >创建链接</Button>
+        <Button onClick={() => setEditor({})}>创建链接</Button>
       </div>
-      <ModalCreate open={openModalCreate} setOpen={setOpenModalCreate} okCallBack={runAsync} />
+      {editor && <LinkEditor open initialLink={editor.link} setOpen={() => setEditor(undefined)} okCallBack={refreshLinks} />}
       <div className="admin-table-card">
-      <EditableProTable
-        rowKey="id"
-        columns={columns}
-        value={dataSource || []}
-      onChange={(values) => setDataSource(values as Link[])}
-        editable={{
-          type: 'single',
-          editableKeys,
-          onSave: async (_rowKey, data) => {
-            await LinkAPI.put(data.id, data);
-            message.success("保存成功");
-            await runAsync();
-          },
-          onChange: setEditableKeys,
-          actionRender: (row, config, defaultDom) => [defaultDom.save, defaultDom.cancel]
-        }}
-        recordCreatorProps={false}
-        pagination={false}
-        loading={loading}
-        scroll={{ x: 'max-content' }}
-      ></EditableProTable>
+        {error && <div role="alert">友链列表加载失败。 <Button onClick={refreshLinks} loading={loading}>重新加载</Button></div>}
+        <Table
+          rowKey="id"
+          columns={columns}
+          dataSource={dataSource}
+          pagination={false}
+          loading={loading}
+          scroll={{ x: 'max-content' }}
+        />
       </div>
     </div>
   );

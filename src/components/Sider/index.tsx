@@ -1,14 +1,13 @@
-import React, { useCallback, useEffect, useRef } from 'react';
-import { Layout, Menu } from 'antd';
-import { CloseOutlined, MenuOutlined } from '@ant-design/icons';
-import { useNavigate, useLocation } from 'react-router-dom';
-import { useSafeState } from 'ahooks';
+import React, { useEffect, useRef, useState } from 'react';
+import { Drawer, Layout, Menu } from 'antd';
+import { MenuOutlined } from '@ant-design/icons';
+import { useLocation, useNavigate } from 'react-router-dom';
 
 import { useAdminTheme } from '@/themeContext';
 import menuConfig from './menuConfig';
 
-
 const { Sider } = Layout;
+const focusContent = () => document.getElementById('admin-content')?.focus({ preventScroll: true });
 const adminRoute = (key: string) => key.startsWith('/admin') ? key : `/admin/${key}`;
 const selectedMenuKey = (pathname: string) => {
   const path = pathname.replace(/^\/admin\/?/, '').replace(/\/$/, '');
@@ -17,139 +16,130 @@ const selectedMenuKey = (pathname: string) => {
   return path;
 };
 
-const MySider: React.FC = () => {
-
+const MySider: React.FC<{ disabled?: boolean }> = ({ disabled }) => {
   const navigate = useNavigate();
-  const location = useLocation();
+  const { pathname } = useLocation();
   const { theme } = useAdminTheme();
-  const selectedKey = selectedMenuKey(location.pathname);
+  const selectedKey = selectedMenuKey(pathname);
   const parentKey = selectedKey !== '/admin' && selectedKey.includes('/')
     ? selectedKey.split('/')[0]
     : '';
-  const [openKeys, setOpenKeys] = useSafeState<string[]>(parentKey ? [parentKey] : []);
-  const [collapsed, setCollapsed] = useSafeState(false);
-  const [isMobile, setIsMobile] = useSafeState(false);
-  const toggleRef = useRef<HTMLButtonElement>(null);
-
-  const closeMobileNav = useCallback(() => {
-    setCollapsed(true);
-    toggleRef.current?.focus();
-  }, [setCollapsed]);
+  const [openKeys, setOpenKeys] = useState<string[]>(parentKey ? [parentKey] : []);
+  const [isMobile, setIsMobile] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const toggle = useRef<HTMLButtonElement>(null);
+  const previousPath = useRef(pathname);
 
   useEffect(() => {
     setOpenKeys(parentKey ? [parentKey] : []);
-  }, [parentKey, setOpenKeys]);
+  }, [parentKey]);
 
   useEffect(() => {
-    if (!isMobile || collapsed) return;
-    const previousOverflow = document.body.style.overflow;
-    const navigation = document.getElementById('admin-navigation');
-    const visibleMenuItems = () => Array.from(
-      navigation?.querySelectorAll<HTMLElement>('[role="menuitem"]') || [],
-    ).filter((item) => item.getClientRects().length > 0);
-    const focusTimer = window.requestAnimationFrame(() => visibleMenuItems()[0]?.focus());
-    document.body.style.overflow = 'hidden';
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        closeMobileNav();
-        return;
-      }
-      if (event.key !== 'Tab') return;
+    if (previousPath.current === pathname) return;
+    previousPath.current = pathname;
+    setDrawerOpen(false);
+    if (isMobile) focusContent();
+  }, [isMobile, pathname]);
 
-      const focusable = [...visibleMenuItems(), toggleRef.current].filter(Boolean) as HTMLElement[];
-      const first = focusable[0];
-      const last = focusable[focusable.length - 1];
-      if (!first || !last) return;
-      if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault();
-        first.focus();
-      }
-    };
-    document.addEventListener('keydown', handleKeyDown);
-    return () => {
-      window.cancelAnimationFrame(focusTimer);
-      document.body.style.overflow = previousOverflow;
-      document.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [closeMobileNav, collapsed, isMobile]);
+  const settleDrawerFocus = (open: boolean) => {
+    const focused = document.activeElement;
+    if (!(focused instanceof HTMLElement)) return;
+    if (open && focused.classList.contains('admin-nav-drawer')) {
+      const drawer = document.getElementById('admin-mobile-navigation');
+      const target = drawer?.querySelector<HTMLElement>('.ant-menu-item-selected')
+        ?? drawer?.querySelector<HTMLElement>('button');
+      target?.focus({ preventScroll: true });
+    } else if (!open && focused !== document.body && focused !== toggle.current && !focused.closest('.admin-nav-drawer')) {
+      // Ant restores the opener after this callback, including when a page or leave dialog already took focus.
+      queueMicrotask(() => {
+        if (focused.isConnected && document.activeElement === toggle.current) {
+          focused.focus({ preventScroll: true });
+        }
+      });
+    }
+  };
+
+  const menu = (
+    <Menu
+      className="admin-nav-menu"
+      aria-label="后台导航"
+      mode="inline"
+      disabled={disabled}
+      openKeys={openKeys}
+      selectedKeys={[selectedKey]}
+      items={menuConfig}
+      onOpenChange={setOpenKeys}
+      onClick={({ key }) => {
+        setDrawerOpen(false);
+        if (key === 'site') {
+          window.location.href = '/';
+          return;
+        }
+        navigate(adminRoute(key));
+      }}
+    />
+  );
 
   return (
     <>
-      {isMobile && !collapsed && (
-        <div
-          className="admin-sider-mask"
-          aria-hidden="true"
-          onClick={closeMobileNav}
-        />
-      )}
       <Sider
+        className="admin-sider"
         theme={theme}
         breakpoint="lg"
-        collapsedWidth="0"
+        collapsedWidth={0}
         width={224}
-        className="admin-sider"
-        collapsed={collapsed}
-        role={isMobile && !collapsed ? 'dialog' : undefined}
-        aria-modal={isMobile && !collapsed ? true : undefined}
-        aria-label={isMobile && !collapsed ? '后台导航' : undefined}
         trigger={null}
-        onBreakpoint={(broken) => {
-          setIsMobile(broken);
-          setCollapsed(broken);
+        onBreakpoint={(mobile) => {
+          setIsMobile(mobile);
+          setDrawerOpen(false);
         }}
-        onCollapse={(nextCollapsed) => {
-          if (isMobile && nextCollapsed) {
-            closeMobileNav();
-            return;
-          }
-          setCollapsed(nextCollapsed);
-        }}
-        >
-        <div className="admin-brand">
-          <span className="admin-brand-mark" aria-hidden="true" />
-          <span>
-            <span className="admin-brand-title">Myecho</span>
-            <span className="admin-brand-subtitle">Blog Admin</span>
-          </span>
-        </div>
-        <Menu
-          id="admin-navigation"
-          aria-label="后台导航"
-          mode="inline"
-          openKeys={openKeys}
-          selectedKeys={[selectedKey]}
-          items={menuConfig}
-          onOpenChange={(keys) => setOpenKeys(keys)}
-          onClick={(item) => {
-            if (isMobile) closeMobileNav();
-            if (item.key === 'site') {
-              window.location.href = '/';
-              return;
-            }
-            navigate(adminRoute(String(item.key)));
-          }}
-        />
-        <button
-          ref={toggleRef}
-          type="button"
-          className="admin-sider-toggle"
-          aria-controls="admin-navigation"
-          aria-expanded={isMobile && !collapsed}
-          aria-label={isMobile && !collapsed ? '关闭后台导航' : '打开后台导航'}
-          onClick={() => {
-            if (isMobile && !collapsed) {
-              closeMobileNav();
-              return;
-            }
-            setCollapsed(false);
-          }}
-        >
-          {isMobile && !collapsed ? <CloseOutlined /> : <MenuOutlined />}
-        </button>
+      >
+        {!isMobile && (
+          <>
+            <div className="admin-brand">
+              <span className="admin-brand-mark" aria-hidden="true" />
+              <span>
+                <span className="admin-brand-title">Myecho</span>
+                <span className="admin-brand-subtitle">Blog Admin</span>
+              </span>
+            </div>
+            {menu}
+          </>
+        )}
       </Sider>
+      {isMobile && (
+        <>
+          <button
+            ref={toggle}
+            type="button"
+            disabled={disabled}
+            className="admin-sider-toggle"
+            aria-label="打开后台导航"
+            aria-haspopup="dialog"
+            aria-expanded={drawerOpen}
+            aria-controls={drawerOpen ? 'admin-mobile-navigation' : undefined}
+            onClick={(event) => {
+              event.currentTarget.focus({ preventScroll: true });
+              setDrawerOpen(true);
+            }}
+          >
+            <MenuOutlined aria-hidden="true" />
+          </button>
+          <Drawer
+            id="admin-mobile-navigation"
+            rootClassName="admin-nav-drawer"
+            title="后台导航"
+            placement="left"
+            width={264}
+            open={drawerOpen}
+            closable={{ placement: 'end', 'aria-label': '关闭后台导航' }}
+            afterOpenChange={settleDrawerFocus}
+            onClose={() => setDrawerOpen(false)}
+          >
+            {menu}
+          </Drawer>
+        </>
+      )}
     </>
   );
 };

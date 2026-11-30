@@ -1,9 +1,12 @@
 import React from 'react';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 
 import StaticPage from './index';
 import { StaticPageApi } from '@/utils/apis/staticPage';
 import { message } from 'antd';
+
+const mockOnUploadSuccess = jest.fn();
+const mockOnUploadError = jest.fn();
 
 jest.mock('@/utils/apis/staticPage', () => ({
   StaticPageApi: {
@@ -14,27 +17,6 @@ jest.mock('@/utils/apis/staticPage', () => ({
   },
 }), { virtual: true });
 
-jest.mock('ahooks', () => {
-  const React = require('react');
-
-  return {
-    useSafeState: React.useState,
-    useRequest: (service: any) => {
-      const serviceRef = React.useRef(service);
-      serviceRef.current = service;
-      const runAsync = React.useCallback(async () => {
-        return serviceRef.current();
-      }, []);
-
-      React.useEffect(() => {
-        runAsync();
-      }, []);
-
-      return { runAsync, loading: false };
-    },
-  };
-});
-
 jest.mock('antd', () => {
   const React = require('react');
   const message = {
@@ -44,13 +26,14 @@ jest.mock('antd', () => {
   };
 
   const Upload = {
-    Dragger: ({ customRequest, children }: any) => (
+    Dragger: ({ customRequest, disabled, children }: any) => (
       <div>
         <button
+          disabled={disabled}
           onClick={() => customRequest({
             file: new File(['zip'], 'static-page.zip', { type: 'application/zip' }),
-            onSuccess: jest.fn(),
-            onError: jest.fn(),
+            onSuccess: mockOnUploadSuccess,
+            onError: mockOnUploadError,
           })}
         >
           upload static page
@@ -79,8 +62,8 @@ jest.mock('antd', () => {
   };
 
   return {
-    Button: ({ children, danger, icon, type, ...props }: any) => (
-      <button {...props}>
+    Button: ({ children, danger, icon, type, loading, disabled, ...props }: any) => (
+      <button {...props} disabled={loading || disabled}>
         {icon}
         {children}
       </button>
@@ -186,6 +169,24 @@ describe('StaticPage page', () => {
 
     await waitFor(() => expect(message.error).toHaveBeenCalledWith('静态页面上传失败'));
     expect(StaticPageApi.getAll).toHaveBeenCalledTimes(1);
+  });
+
+  test('prevents repeat uploads and reports a refresh failure separately from installation', async () => {
+    let finish!: () => void;
+    (StaticPageApi.upload as jest.Mock).mockReturnValueOnce(new Promise<void>((done) => { finish = done; }));
+    (StaticPageApi.getAll as jest.Mock).mockResolvedValueOnce(pages).mockRejectedValueOnce(new Error('offline'));
+    await renderStaticPage();
+    const upload = screen.getByText('upload static page');
+    fireEvent.click(upload);
+    expect(upload).toBeDisabled();
+    expect(screen.getByRole('status')).toHaveTextContent('正在上传并安装');
+    fireEvent.click(upload);
+    expect(StaticPageApi.upload).toHaveBeenCalledTimes(1);
+    await act(async () => finish());
+    expect(mockOnUploadSuccess).toHaveBeenCalledTimes(1);
+    expect(mockOnUploadError).not.toHaveBeenCalled();
+    expect(message.warning).toHaveBeenCalledWith(expect.stringContaining('列表刷新失败'));
+    expect(upload).toBeEnabled();
   });
 
   test('previews and deletes a static page', async () => {

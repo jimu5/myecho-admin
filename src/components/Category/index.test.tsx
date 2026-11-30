@@ -21,10 +21,10 @@ jest.mock('antd', () => {
 });
 
 describe('Category', () => {
-  test('builds a tree with uid keys and child categories', async () => {
+  test('renders child categories even when they precede their parents', async () => {
     const getAllMethod = jest.fn().mockResolvedValue([
-      { id: 1, uid: 'root', name: 'Root', father_uid: '' },
       { id: 2, uid: 'child', name: 'Child', father_uid: 'root' },
+      { id: 1, uid: 'root', name: 'Root', father_uid: '' },
     ]);
     const createMethod = jest.fn();
 

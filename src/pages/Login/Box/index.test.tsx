@@ -86,4 +86,22 @@ describe('LoginBox', () => {
     expect(localStorage.getItem('user')).toBeNull();
     expect(redirectToAdmin).not.toHaveBeenCalled();
   });
+
+  test('submits once while pending and keeps credentials available after a failure', async () => {
+    let fail!: () => void;
+    (UserApi.login as jest.Mock).mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
+    render(<LoginBox />);
+    fireEvent.change(screen.getByLabelText('账号'), { target: { value: ' admin ' } });
+    fireEvent.change(screen.getByLabelText('密码'), { target: { value: 'secret' } });
+    const form = screen.getByRole('button', { name: '登录' }).closest('form')!;
+    fireEvent.submit(form);
+    fireEvent.submit(form);
+    expect(UserApi.login).toHaveBeenCalledTimes(1);
+    expect(UserApi.login).toHaveBeenCalledWith({ email: '', name: 'admin', password: 'secret' });
+    expect(screen.getByRole('button', { name: '登录中' })).toBeDisabled();
+    await act(async () => fail());
+    expect(screen.getByRole('button', { name: '登录' })).toBeEnabled();
+    expect(screen.getByLabelText('账号')).toHaveValue(' admin ');
+    expect(screen.getByLabelText('密码')).toHaveValue('secret');
+  });
 });

@@ -1,5 +1,5 @@
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 
 import ModalCreate from './modalCreate';
 import { SettingApi } from '@/utils/apis/setting';
@@ -8,21 +8,19 @@ jest.mock('@/utils/apis/setting', () => ({
   SettingApi: {
     create: jest.fn(),
   },
-}), { virtual: true });
+}));
 
 jest.mock('antd', () => ({
-  Modal: ({ open, onOk, onCancel, children }: any) =>
+  Modal: ({ open, onOk, onCancel, confirmLoading, okButtonProps, cancelButtonProps, children }: any) =>
     open ? (
       <div>
-        <button onClick={onOk}>ok</button>
-        <button onClick={onCancel}>cancel</button>
+        <button disabled={confirmLoading || okButtonProps?.disabled} onClick={onOk}>ok</button>
+        <button disabled={cancelButtonProps?.disabled} onClick={onCancel}>cancel</button>
         {children}
       </div>
     ) : null,
   Space: ({ children }: any) => <div>{children}</div>,
-  Input: ({ placeholder, onChange }: any) => (
-    <input placeholder={placeholder} onChange={onChange} />
-  ),
+  Input: (props: any) => <input {...props} />,
   message: {
     success: jest.fn(),
   },
@@ -65,5 +63,27 @@ describe('Setting modalCreate', () => {
 
     expect(setOpen).toHaveBeenCalledWith(false);
     expect(SettingApi.create).not.toHaveBeenCalled();
+  });
+
+  test('retains a failed draft, prevents duplicate creation and clears fields after success', async () => {
+    let reject!: () => void;
+    (SettingApi.create as jest.Mock).mockReturnValueOnce(new Promise((_, fail) => { reject = fail; }));
+    render(<ModalCreate open setOpen={jest.fn()} />);
+    const submit = screen.getByText('ok');
+    const key = screen.getByLabelText('设置键');
+    expect(submit).toBeDisabled();
+    fireEvent.change(key, { target: { value: '  Language  ' } });
+    fireEvent.click(submit);
+    expect(submit).toBeDisabled();
+    expect(screen.getByText('cancel')).toBeDisabled();
+    fireEvent.click(submit);
+    expect(SettingApi.create).toHaveBeenCalledTimes(1);
+    await act(async () => reject());
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
+    expect(key).toHaveValue('  Language  ');
+    fireEvent.click(submit);
+    await waitFor(() => expect(key).toHaveValue(''));
+    expect(submit).toBeDisabled();
+    expect(SettingApi.create).toHaveBeenLastCalledWith(expect.objectContaining({ key: 'Language' }));
   });
 });

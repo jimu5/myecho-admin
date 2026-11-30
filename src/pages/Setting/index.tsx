@@ -1,12 +1,11 @@
 import React from "react";
-import { message, Popconfirm, Space, Button, Col, Form, Input, Row, Tabs } from "antd";
-import { EditableProTable } from "@ant-design/pro-table";
-import type { ProColumns } from "@ant-design/pro-components";
+import { message, Popconfirm, Space, Button, Checkbox, Col, Form, Input, Row, Table, Tabs } from "antd";
+import type { ColumnsType } from "antd/es/table";
 import { useRequest, useSafeState } from "ahooks";
 
 import { RestorePreview, SettingApi, settingModel } from "@/utils/apis/setting";
 
-import ModalCreate from "./modalCreate";
+import SettingEditor from "./modalCreate";
 
 type BasicSetting = {
   key: string;
@@ -35,46 +34,37 @@ const MANAGED_KEYS = new Set<string>([...BASIC_SETTINGS.map(({ key }) => key), N
 const Setting: React.FC = () => {
   const [form] = Form.useForm<Record<string, string | boolean>>();
   const [notificationForm] = Form.useForm<{ webhook: string }>();
-  const [editableKeys, setEditableKeys] = useSafeState<React.Key[]>([]);
   const [dataSource, setDataSource] = useSafeState<settingModel[]>([]);
-  const [openModalCreate, setOpenModalCreate] = useSafeState(false);
+  const [editor, setEditor] = useSafeState<{ setting?: settingModel }>();
   const [saving, setSaving] = useSafeState(false);
+  const [savingNotification, setSavingNotification] = useSafeState(false);
+  const [deletingKey, setDeletingKey] = useSafeState<string>();
+  const basicEdits = React.useRef(new Set<string>());
+  const notificationDirty = React.useRef(false);
   const [exporting, setExporting] = useSafeState(false);
   const [backupFile, setBackupFile] = useSafeState<File>();
-  const [backupPreview, setBackupPreview] = useSafeState<RestorePreview>();
+  const [checkedBackup, setCheckedBackup] = useSafeState<{ file: File; preview?: RestorePreview }>();
+  const currentCheck = checkedBackup?.file === backupFile ? checkedBackup : undefined;
+  const backupPreview = currentCheck?.preview;
   const [restoreResult, setRestoreResult] = useSafeState<RestorePreview>();
   const [previewing, setPreviewing] = useSafeState(false);
   const [restoring, setRestoring] = useSafeState(false);
+  const mutationBusy = saving || savingNotification || restoring || deletingKey !== undefined;
 
-  const columns: ProColumns<settingModel>[] = [
+  const columns: ColumnsType<settingModel> = [
     {
       title: '设置 key',
       dataIndex: 'key',
       width: 140,
-      fieldProps: (form, {entity, }) => {
-        if (entity.is_system) {
-          return {
-            disabled: true,
-          }
-        }
-      }
     },
     {
       title: '描述',
       dataIndex: 'description',
-      fieldProps: (form, {entity, }) => {
-        if (entity.is_system) {
-          return {
-            disabled: true,
-          }
-        }
-      }
     },
     {
       title: '设置 type',
       dataIndex: 'type',
       width: 100,
-      readonly: true
     },
     {
       title: '设置值',
@@ -83,28 +73,35 @@ const Setting: React.FC = () => {
     {
       title: '操作',
       key: 'actions',
-      valueType: 'option',
-      render: (text, data, _, action) => (
+      render: (_, data) => (
         <Space size={"middle"}>
           <Button
             key="editable"
             type="link"
-            onClick={() => {
-              action?.startEditable?.(data.id)
-            }}
+            disabled={mutationBusy}
+            onClick={() => setEditor({ setting: data })}
           >
             编辑
           </Button>
           <Popconfirm
-            title="确定删除?"
-            onConfirm={() => {
-              SettingApi.delete(data.key).then(() => {
+            title={`删除设置“${data.key}”？`}
+            disabled={data.is_system || mutationBusy}
+            onConfirm={async () => {
+              if (data.is_system || mutationBusy) return;
+              setDeletingKey(data.key);
+              try {
+                await SettingApi.delete(data.key);
+                setDataSource((settings) => settings.filter((setting) => setting.key !== data.key));
                 message.success("删除成功");
-                runAsync();
-              })
+                refreshSettings();
+              } catch {
+                // The API interceptor displays the server's error.
+              } finally {
+                setDeletingKey(undefined);
+              }
             }}
           >
-            <Button type="link" danger>删除</Button>
+            <Button type="link" danger loading={deletingKey === data.key} disabled={data.is_system || mutationBusy}>删除</Button>
           </Popconfirm>
         </Space>
       )
@@ -112,60 +109,85 @@ const Setting: React.FC = () => {
     {
       title: '公开读取',
       dataIndex: 'is_public',
-      valueType: 'switch',
       width: 100,
-      fieldProps: (_form, { entity }) => ({
-        disabled: entity.key === NOTIFICATION_KEY,
-      }),
+      render: (value) => value ? '公开' : '私密',
     }
   ]
 
-  const { runAsync, loading } = useRequest(() => SettingApi.getAdminAll().then((data: any) => {
-    const settings = data || [];
-    setDataSource(settings);
-    form.setFieldsValue(Object.fromEntries(settings.flatMap((item: settingModel) => [
-      [item.key, item.value],
-      [`${item.key}__public`, item.is_public],
-    ])));
-    notificationForm.setFieldsValue({
-      webhook: settings.find((item: settingModel) => item.key === NOTIFICATION_KEY)?.value || '',
-    });
-    return settings;
-  }));
+  const { run: refreshSettings, loading, error } = useRequest(
+    () => SettingApi.getAdminAll().then((data: any): settingModel[] => data || []),
+    {
+      onSuccess: (settings) => {
+        setDataSource(settings);
+        const values: Record<string, string | boolean> = {};
+        for (const { key } of BASIC_SETTINGS) {
+          const item = settings.find((setting) => setting.key === key);
+          if (!basicEdits.current.has(key)) values[key] = item?.value || '';
+          const visibilityKey = `${key}__public`;
+          if (!basicEdits.current.has(visibilityKey)) values[visibilityKey] = Boolean(item?.is_public);
+        }
+        form.setFieldsValue(values);
+        if (!notificationDirty.current) {
+          notificationForm.setFieldsValue({
+            webhook: settings.find((item) => item.key === NOTIFICATION_KEY)?.value || '',
+          });
+        }
+      },
+    }
+  );
 
-  const saveBasicSettings = async () => {
-    const values = await form.validateFields();
+  const formBusy = Boolean(error) || loading || mutationBusy;
+
+  const saveBasicSettings = async (values: Record<string, string | boolean>) => {
+    if (formBusy) return;
     setSaving(true);
     try {
-      await Promise.all(BASIC_SETTINGS.map(({ key, label }) => {
+      const results = await Promise.allSettled(BASIC_SETTINGS.map(({ key, label }) => {
         const current = dataSource.find((item) => item.key === key);
         const value = String(values[key] || '');
+        const isPublic = Boolean(values[`${key}__public`]);
+        if (current && current.value === value && current.is_public === isPublic) return;
         return current
-          ? SettingApi.updateValue(key, value, current.description || label, Boolean(values[`${key}__public`]))
-          : SettingApi.create({ key, value, type: 'string', description: label, is_public: Boolean(values[`${key}__public`]) });
+          ? SettingApi.updateValue(key, value, current.description || label, isPublic)
+          : SettingApi.create({ key, value, type: 'string', description: label, is_public: isPublic });
       }));
-      message.success('基础设置已保存');
-      await runAsync();
+      const failed = BASIC_SETTINGS.filter((_, index) => results[index].status === 'rejected');
+      if (!failed.length) {
+        basicEdits.current.clear();
+        message.success('基础设置已保存');
+      } else {
+        message.warning(`${failed.map(({ label }) => label).join('、')}保存失败，请检查后重试`);
+      }
+      refreshSettings();
     } finally {
       setSaving(false);
     }
   };
 
   const saveNotificationSettings = async ({ webhook }: { webhook: string }) => {
+    if (formBusy) return;
     const current = dataSource.find((item) => item.key === NOTIFICATION_KEY);
-    if (current) {
-      await SettingApi.updateValue(NOTIFICATION_KEY, webhook || '', current.description || '新评论通知 Webhook', false);
-    } else {
-      await SettingApi.create({
-        key: NOTIFICATION_KEY,
-        value: webhook || '',
-        type: 'string',
-        description: '新评论通知 Webhook',
-        is_public: false,
-      });
+    setSavingNotification(true);
+    try {
+      if (current) {
+        await SettingApi.updateValue(NOTIFICATION_KEY, webhook || '', current.description || '新评论通知 Webhook', false);
+      } else {
+        await SettingApi.create({
+          key: NOTIFICATION_KEY,
+          value: webhook || '',
+          type: 'string',
+          description: '新评论通知 Webhook',
+          is_public: false,
+        });
+      }
+      notificationDirty.current = false;
+      message.success('通知设置已保存');
+      refreshSettings();
+    } catch {
+      // The API interceptor displays the server's error; keep the draft for a retry.
+    } finally {
+      setSavingNotification(false);
     }
-    message.success('通知设置已保存');
-    await runAsync();
   };
 
   const exportBackup = async () => {
@@ -179,36 +201,44 @@ const Setting: React.FC = () => {
       link.click();
       URL.revokeObjectURL(url);
       message.success('备份已开始下载');
+    } catch {
+      message.error('备份导出失败，请重试');
     } finally {
       setExporting(false);
     }
   };
 
   const previewBackup = async () => {
-    if (!backupFile) {
-      message.error('请先选择 ZIP 备份文件');
-      return;
-    }
+    if (!backupFile || previewing || restoring) return;
+    setCheckedBackup(undefined);
+    setRestoreResult(undefined);
     setPreviewing(true);
     try {
-      setBackupPreview(await SettingApi.importBackup(backupFile, true));
-      setRestoreResult(undefined);
-      message.success('备份校验通过');
+      const preview = await SettingApi.importBackup(backupFile, true);
+      setCheckedBackup({ file: backupFile, preview });
+    } catch {
+      setCheckedBackup({ file: backupFile });
     } finally {
       setPreviewing(false);
     }
   };
 
   const restoreBackup = async () => {
-    if (!backupFile || !backupPreview || !window.confirm('恢复会替换当前内容和存储文件，确定继续吗？')) {
+    if (!backupFile || !backupPreview || previewing || mutationBusy ||
+        !window.confirm(`使用“${backupFile.name}”恢复会替换当前内容和存储文件，确定继续吗？`)) {
       return;
     }
     setRestoring(true);
     try {
       const result = await SettingApi.importBackup(backupFile, false);
+      setCheckedBackup(undefined);
       setRestoreResult(result);
       message.success('恢复完成');
-      await runAsync();
+      basicEdits.current.clear();
+      notificationDirty.current = false;
+      refreshSettings();
+    } catch {
+      message.error('备份恢复失败，请检查错误信息后重试');
     } finally {
       setRestoring(false);
     }
@@ -216,7 +246,13 @@ const Setting: React.FC = () => {
 
   const basicSettings = (
     <div className="admin-panel">
-      <Form form={form} layout="vertical" onFinish={saveBasicSettings}>
+      <Form
+        form={form}
+        layout="vertical"
+        onValuesChange={(changed) => Object.keys(changed).forEach((key) => basicEdits.current.add(key))}
+        disabled={formBusy}
+        onFinish={saveBasicSettings}
+      >
         <Row gutter={16}>
           {BASIC_SETTINGS.map(({ key, label, ...item }) => (
             <Col xs={24} md={item.textarea ? 24 : 12} key={key}>
@@ -229,17 +265,14 @@ const Setting: React.FC = () => {
                   ? <Input.TextArea rows={key === 'SiteAuthorBio' ? 3 : 2} placeholder={key === 'SiteSocialLinks' ? '每行一个社交链接' : undefined} />
                   : <Input placeholder={key === 'BaseURL' ? 'https://example.com' : undefined} />}
               </Form.Item>
-              <label>
-                <Form.Item name={`${key}__public`} valuePropName="checked" noStyle>
-                  <input type="checkbox" />
-                </Form.Item>
-                {' '}允许公开读取
-              </label>
+              <Form.Item name={`${key}__public`} valuePropName="checked" noStyle>
+                <Checkbox aria-label={`允许公开读取${label}`}>允许公开读取</Checkbox>
+              </Form.Item>
             </Col>
           ))}
         </Row>
         <Space wrap>
-          <Button type="primary" htmlType="submit" loading={saving}>保存基础设置</Button>
+          <Button type="primary" htmlType="submit" disabled={formBusy} loading={saving}>保存基础设置</Button>
         </Space>
       </Form>
     </div>
@@ -248,30 +281,14 @@ const Setting: React.FC = () => {
   const advancedSettings = (
     <>
       <div className="admin-toolbar">
-        <Button onClick={() => setOpenModalCreate(true)}>创建自定义设置</Button>
+        <Button disabled={mutationBusy} onClick={() => setEditor({})}>创建自定义设置</Button>
       </div>
-      <ModalCreate open={openModalCreate} setOpen={setOpenModalCreate} okCallBack={runAsync} />
+      {editor && <SettingEditor open initialSetting={editor.setting} setOpen={() => setEditor(undefined)} okCallBack={refreshSettings} />}
       <div className="admin-table-card">
-        <EditableProTable
+        <Table
           rowKey="id"
           columns={columns}
-          value={dataSource.filter((item) => !MANAGED_KEYS.has(item.key))}
-          onChange={(values) => setDataSource([
-            ...dataSource.filter((item) => MANAGED_KEYS.has(item.key)),
-            ...(values as settingModel[]),
-          ])}
-          editable={{
-            type: 'single',
-            editableKeys,
-            onSave: async (_rowKey, data) => {
-              await SettingApi.updateValue(data.key, data.value, data.description, data.is_public);
-              message.success("保存成功");
-              await runAsync();
-            },
-            onChange: setEditableKeys,
-            actionRender: (_row, _config, defaultDom) => [defaultDom.save, defaultDom.cancel]
-          }}
-          recordCreatorProps={false}
+          dataSource={dataSource.filter((item) => !MANAGED_KEYS.has(item.key))}
           pagination={false}
           loading={loading}
           scroll={{ x: 'max-content' }}
@@ -282,7 +299,8 @@ const Setting: React.FC = () => {
 
   const notificationSettings = (
     <div className="admin-panel">
-      <Form form={notificationForm} layout="vertical" onFinish={saveNotificationSettings}>
+      <Form form={notificationForm} layout="vertical" onValuesChange={() => { notificationDirty.current = true; }}
+        disabled={formBusy} onFinish={saveNotificationSettings}>
         <Form.Item
           name="webhook"
           label="新评论通知 Webhook"
@@ -290,7 +308,7 @@ const Setting: React.FC = () => {
         >
           <Input type="password" placeholder="https://example.com/webhook" autoComplete="off" />
         </Form.Item>
-        <Button type="primary" htmlType="submit">保存通知设置</Button>
+        <Button type="primary" htmlType="submit" disabled={formBusy} loading={savingNotification}>保存通知设置</Button>
       </Form>
     </div>
   );
@@ -303,16 +321,19 @@ const Setting: React.FC = () => {
           <Button onClick={exportBackup} loading={exporting}>导出备份</Button>
           <input
             type="file"
+            aria-label="选择 ZIP 备份文件"
+            disabled={restoring}
             accept=".zip,application/zip"
             onChange={(event) => {
               setBackupFile(event.target.files?.[0]);
-              setBackupPreview(undefined);
+              setCheckedBackup(undefined);
               setRestoreResult(undefined);
             }}
           />
-          <Button onClick={previewBackup} loading={previewing} disabled={!backupFile}>预检备份</Button>
-          <Button danger type="primary" onClick={restoreBackup} loading={restoring} disabled={!backupPreview}>确认恢复</Button>
+          <Button onClick={previewBackup} loading={previewing} disabled={!backupFile || restoring}>预检备份</Button>
+          <Button danger type="primary" onClick={restoreBackup} loading={restoring} disabled={!backupPreview || previewing || mutationBusy}>确认恢复</Button>
         </Space>
+        {currentCheck && !backupPreview && <div role="alert">“{currentCheck.file.name}”预检失败，请检查文件后重试。</div>}
         {backupPreview && (
           <div role="status">
             <strong>预检通过</strong>
@@ -342,13 +363,14 @@ const Setting: React.FC = () => {
           <p className="admin-page-subtitle">配置公开展示信息、私密通知参数和站点备份恢复。</p>
         </div>
       </div>
+      {error && <div className="admin-panel" role="alert">设置加载失败。 <Button onClick={refreshSettings} loading={loading}>重新加载</Button></div>}
       <Tabs
         defaultActiveKey="basic"
         items={[
-          { key: 'basic', label: '基础设置', children: basicSettings },
-          { key: 'notifications', label: '通知设置', children: notificationSettings },
+          { key: 'basic', label: '基础设置', children: basicSettings, disabled: restoring },
+          { key: 'notifications', label: '通知设置', children: notificationSettings, disabled: restoring },
           { key: 'backup', label: '备份与恢复', children: backupSettings },
-          { key: 'advanced', label: '高级设置', children: advancedSettings },
+          { key: 'advanced', label: '高级设置', children: advancedSettings, disabled: restoring },
         ]}
       />
     </div>

@@ -12,12 +12,14 @@ const Login = () => {
     UserApi.setupStatus().then(({ needs_setup }) => {
       if (needs_setup) {
         redirectToSetup();
+        return;
       }
-    }).catch(() => setStatusError(true)).finally(() => setChecking(false));
+      setChecking(false);
+    }).catch(() => { setStatusError(true); setChecking(false); });
   }, []);
 
   if (checking) {
-    return <div className="login-page"><div className="admin-loading">正在检查站点状态...</div></div>;
+    return <div className="login-page"><div className="admin-loading" role="status">正在检查站点状态...</div></div>;
   }
 
   if (statusError) {

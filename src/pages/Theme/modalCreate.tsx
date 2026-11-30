@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Modal, Form, Input, message } from 'antd';
 import { getThemeErrorMessage, ThemeApi } from '@/utils/apis/theme';
+import ThemeFormGuard, { type ThemeFormActions } from './ThemeFormGuard';
 
 interface ModalCreateProps {
   open: boolean;
@@ -10,9 +11,11 @@ interface ModalCreateProps {
 
 const ModalCreate: React.FC<ModalCreateProps> = ({ open, setOpen, okCallBack }) => {
   const [form] = Form.useForm();
+  const actions = React.useRef<ThemeFormActions | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
   const handleOk = async () => {
+    if (submitting) return;
     setSubmitting(true);
     try {
       const values = await form.validateFields();
@@ -24,6 +27,7 @@ const ModalCreate: React.FC<ModalCreateProps> = ({ open, setOpen, okCallBack }) 
       };
       await ThemeApi.create(themeData);
       message.success('主题创建成功');
+      actions.current?.saved();
       setOpen(false);
       form.resetFields();
       try {
@@ -40,22 +44,30 @@ const ModalCreate: React.FC<ModalCreateProps> = ({ open, setOpen, okCallBack }) 
     }
   };
 
-  const handleCancel = () => {
+  const close = () => {
     setOpen(false);
     form.resetFields();
   };
 
   return (
+    <>
     <Modal
       title="创建轻量主题"
       open={open}
       onOk={handleOk}
-      onCancel={handleCancel}
+      onCancel={() => actions.current?.close()}
+      okText="创建主题"
+      cancelText="取消"
+      closable={!submitting}
+      maskClosable={!submitting}
+      keyboard={!submitting}
+      cancelButtonProps={{ disabled: submitting }}
       confirmLoading={submitting}
       width={600}
     >
       <Form
         form={form}
+        disabled={submitting}
         layout="vertical"
         initialValues={{
           version: '1.0.0',
@@ -122,6 +134,8 @@ const ModalCreate: React.FC<ModalCreateProps> = ({ open, setOpen, okCallBack }) 
         </Form.Item>
       </Form>
     </Modal>
+    {open && <ThemeFormGuard actions={actions} changed={() => form.isFieldsTouched()} saving={submitting} close={close} />}
+    </>
   );
 };
 

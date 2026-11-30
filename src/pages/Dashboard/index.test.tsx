@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 
 import Dashboard from './index';
 
@@ -15,7 +15,7 @@ jest.mock('@/utils/apis/dashboard', () => ({
 }), { virtual: true });
 
 jest.mock('ahooks', () => ({
-  useRequest: () => ({
+  useRequest: jest.fn(() => ({
     loading: false,
     data: {
       article_count: 2,
@@ -37,7 +37,7 @@ jest.mock('ahooks', () => ({
         { id: 3, title: 'Popular Post', status: 1, post_time: '2026-06-03T10:00:00Z', read_count: 99, comment_count: 5 },
       ],
     },
-  }),
+  })),
 }));
 
 jest.mock('antd', () => {
@@ -65,6 +65,7 @@ jest.mock('antd', () => {
   );
 
   return {
+    Button: ({ children, onClick }: any) => <button onClick={onClick}>{children}</button>,
     Card: ({ children, title }: any) => (
       <section>
         {title && <h2>{title}</h2>}
@@ -104,5 +105,15 @@ describe('Dashboard', () => {
     expect(screen.getByText('70')).toBeInTheDocument();
     expect(screen.getByText('300')).toBeInTheDocument();
     expect(screen.getByText('99 次阅读 · 5 条评论')).toBeInTheDocument();
+  });
+
+  test('offers a retry instead of reporting zero activity after an initial load error', () => {
+    const retry = jest.fn();
+    jest.requireMock('ahooks').useRequest.mockReturnValueOnce({ error: new Error('offline'), run: retry });
+    render(<Dashboard />);
+    expect(screen.getByRole('alert')).toHaveTextContent('仪表盘数据加载失败');
+    expect(screen.queryByText('文章总数')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '重新加载' }));
+    expect(retry).toHaveBeenCalledTimes(1);
   });
 });

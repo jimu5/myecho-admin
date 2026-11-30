@@ -1,4 +1,4 @@
-.ant-card-head-title {
+.admin-write-page .ant-card-head-title {
   padding: 0px 0px;
   height: 36px;
 }
@@ -30,7 +30,7 @@
 }
 
 .admin-write-page .vditor :is(button, [tabindex], [contenteditable="true"]):focus-visible {
-  outline: 2px solid #0f766e !important;
+  outline: 2px solid var(--admin-primary) !important;
   outline-offset: 2px;
 }
 

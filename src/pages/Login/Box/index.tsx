@@ -17,12 +17,18 @@ const LoginBox: React.FC = () => {
 
   const handleLogin = (event?: React.FormEvent) => {
     event?.preventDefault();
+    if (loading) return;
+    const account = nameOrEmail.trim();
+    if (!account) {
+      setErrorMsg('请输入用户名或邮箱');
+      return;
+    }
     let email = '',
       name = '';
-    if (nameOrEmail.indexOf('@') > -1) {
-      email = nameOrEmail;
+    if (account.includes('@')) {
+      email = account;
     } else {
-      name = nameOrEmail;
+      name = account;
     }
     setErrorMsg('');
     setLoading(true);
@@ -65,6 +71,7 @@ const LoginBox: React.FC = () => {
           placeholder="用户名或邮箱"
           autoComplete="username"
           required
+          readOnly={loading}
           value={nameOrEmail}
           onChange={(e) => setNameOrEmail(e.target.value)}
         />
@@ -75,6 +82,7 @@ const LoginBox: React.FC = () => {
           placeholder="密码"
           autoComplete="current-password"
           required
+          readOnly={loading}
           value={password}
           onChange={(e) => setPassword(e.target.value)}
         />

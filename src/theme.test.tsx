@@ -12,6 +12,7 @@ const Probe = () => {
   return (
     <>
       <output>{`${themeMode}:${theme}`}</output>
+      <input aria-label="草稿" />
       <button type="button" onClick={() => setThemeMode('dark')}>暗色</button>
       <button type="button" onClick={() => setThemeMode('system')}>跟随系统</button>
     </>
@@ -36,6 +37,8 @@ describe('AdminThemeProvider', () => {
 
     render(<AdminThemeProvider><Probe /></AdminThemeProvider>);
 
+    const draft = screen.getByRole('textbox', { name: '草稿' });
+    fireEvent.change(draft, { target: { value: '未保存内容' } });
     expect(screen.getByText('system:light')).toBeInTheDocument();
     expect(document.documentElement).toHaveAttribute('data-admin-theme', 'light');
     expect(globalConfigSpy).toHaveBeenCalledWith(expect.objectContaining({
@@ -49,6 +52,8 @@ describe('AdminThemeProvider', () => {
     expect(globalConfigSpy).toHaveBeenLastCalledWith(expect.objectContaining({
       theme: expect.objectContaining({ algorithm: antdTheme.darkAlgorithm }),
     }));
+    expect(screen.getByRole('textbox', { name: '草稿' })).toBe(draft);
+    expect(draft).toHaveValue('未保存内容');
 
     fireEvent.click(screen.getByRole('button', { name: '跟随系统' }));
     act(() => onSystemChange?.({ matches: true }));

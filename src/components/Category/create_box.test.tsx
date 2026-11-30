@@ -1,5 +1,5 @@
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 
 import CreateBox from './create_box';
 
@@ -21,8 +21,8 @@ jest.mock('antd', () => {
 
   return {
     Select,
-    Button: ({ children, onClick }: any) => <button onClick={onClick}>{children}</button>,
-    Input: ({ onChange }: any) => <input aria-label="category-name" onChange={onChange} />,
+    Button: ({ children, htmlType, disabled }: any) => <button type={htmlType} disabled={disabled}>{children}</button>,
+    Input: (props: any) => <input {...props} />,
     notification: {
       success: jest.fn(),
     },
@@ -45,7 +45,7 @@ describe('Category CreateBox', () => {
     );
 
     fireEvent.click(screen.getByText('select-root'));
-    fireEvent.change(screen.getByLabelText('category-name'), { target: { value: 'New Category' } });
+    fireEvent.change(screen.getByLabelText('分类名'), { target: { value: 'New Category' } });
     fireEvent.click(screen.getByText('创建'));
 
     await waitFor(() =>
@@ -54,5 +54,26 @@ describe('Category CreateBox', () => {
     expect(runAsync).toHaveBeenCalled();
     expect(screen.getByText(/Root/)).toBeInTheDocument();
     expect(screen.queryByText(/Child/)).not.toBeInTheDocument();
+  });
+
+  test('blocks empty and pending submissions, preserving a root-category draft for retry', async () => {
+    let reject!: () => void;
+    const create = jest.fn().mockReturnValueOnce(new Promise((_, fail) => { reject = fail; })).mockResolvedValue({});
+    render(<CreateBox data={[]} CreateMethod={create} runAsync={jest.fn()} />);
+    const input = screen.getByLabelText('分类名');
+    const submit = screen.getByRole('button', { name: '创建' });
+    fireEvent.change(input, { target: { value: '  ' } });
+    expect(submit).toBeDisabled();
+    fireEvent.change(input, { target: { value: '  Notes  ' } });
+    fireEvent.click(submit);
+    expect(input).toBeDisabled();
+    fireEvent.click(submit);
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(create).toHaveBeenCalledWith({ name: 'Notes', father_uid: null });
+    await act(async () => reject());
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
+    expect(input).toHaveValue('  Notes  ');
+    fireEvent.click(submit);
+    await waitFor(() => expect(input).toHaveValue(''));
   });
 });

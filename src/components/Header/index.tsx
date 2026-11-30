@@ -1,9 +1,10 @@
 import React from 'react';
 import { useLocalStorageState } from 'ahooks';
-import { Layout, Menu, Dropdown, Space } from 'antd';
+import { Layout, Dropdown, Space } from 'antd';
 import {
   DesktopOutlined,
   DownOutlined,
+  LoadingOutlined,
   MoonOutlined,
   SunOutlined,
   UserOutlined,
@@ -11,6 +12,7 @@ import {
 import { useNavigate } from 'react-router-dom';
 
 import { type AdminThemeMode, useAdminTheme } from '@/themeContext';
+import { useLogoutGuard } from '@/components/Main/logoutGuard';
 import { loginResponse, UserApi } from '@/utils/apis/user';
 
 const { Header } = Layout;
@@ -20,10 +22,19 @@ const themeModeLabels: Record<AdminThemeMode, string> = {
   system: '跟随系统',
 };
 
-const Myheader: React.FC = () => {
+interface HeaderProps {
+  loggingOut: boolean;
+  setLoggingOut: (busy: boolean) => void;
+}
+
+const Myheader: React.FC<HeaderProps> = ({ loggingOut, setLoggingOut }) => {
   const navigate = useNavigate();
   const [user] = useLocalStorageState<loginResponse>('user');
-  const [loggingOut, setLoggingOut] = React.useState(false);
+  const logoutPending = React.useRef(false);
+  const logoutGuard = useLogoutGuard();
+  const [themeMenuOpen, setThemeMenuOpen] = React.useState(false);
+  const [userMenuOpen, setUserMenuOpen] = React.useState(false);
+  const themeButton = React.useRef<HTMLButtonElement>(null);
   const { theme, themeMode, setThemeMode } = useAdminTheme();
   const displayName = user?.nick_name || '管理员';
   const ThemeIcon = themeMode === 'system'
@@ -37,44 +48,35 @@ const Myheader: React.FC = () => {
     ],
     selectable: true,
     selectedKeys: [themeMode],
-    onClick: ({ key }: { key: string }) => setThemeMode(key as AdminThemeMode),
+    onClick: ({ key }: { key: string }) => {
+      setThemeMode(key as AdminThemeMode);
+      themeButton.current?.focus({ preventScroll: true });
+    },
   };
   const logout = async () => {
-    if (loggingOut) {
-      return;
-    }
-    setLoggingOut(true);
+    if (logoutPending.current) return;
+    logoutPending.current = true;
     try {
+      if (await logoutGuard?.current?.() === false) return;
+      setLoggingOut(true);
       if (user?.token) {
         await UserApi.logout(user.token);
       }
       localStorage.removeItem('user');
-      navigate('/admin/login', { replace: true });
+      navigate('/admin/login', { replace: true, state: { loggedOut: true } });
     } catch {
       return;
     } finally {
+      logoutPending.current = false;
       setLoggingOut(false);
     }
   };
-  const menu = (
-    <Menu
-      items={[
-        {
-          key: '1',
-          label: <span onClick={() => navigate('/admin/profile')}>个人资料</span>,
-        },
-        {
-          key: '2',
-          label: (
-            <span
-              onClick={() => void logout()}>
-              {loggingOut ? '退出中...' : '退出'}
-            </span>
-          ),
-        }
-      ]}
-    />
-  );
+  const userMenu = {
+    items: [
+      { key: 'profile', label: '个人资料', onClick: () => navigate('/admin/profile') },
+      { key: 'logout', label: '退出', disabled: loggingOut, onClick: () => void logout() },
+    ],
+  };
   return (
     <Header className="admin-header">
       <div className="admin-header-title">
@@ -82,26 +84,50 @@ const Myheader: React.FC = () => {
         <span>写作、发布、评论和站点资产管理</span>
       </div>
       <div className="admin-header-actions">
-        <Dropdown menu={themeMenu} trigger={['click']} placement="bottomRight">
+        <Dropdown
+          menu={themeMenu}
+          trigger={['click']}
+          placement="bottomRight"
+          open={themeMenuOpen}
+          onOpenChange={setThemeMenuOpen}
+          autoFocus
+        >
           <button
+            ref={themeButton}
             type="button"
             className="admin-theme-menu"
+            aria-haspopup="menu"
+            aria-expanded={themeMenuOpen}
             aria-label={`当前外观：${themeModeLabels[themeMode]}，切换外观`}
           >
             <ThemeIcon aria-hidden="true" />
             <span className="admin-theme-label">{themeModeLabels[themeMode]}</span>
           </button>
         </Dropdown>
-        <Dropdown overlay={menu} trigger={['click']} placement="bottomRight">
+        <Dropdown
+          menu={userMenu}
+          trigger={['click']}
+          placement="bottomRight"
+          open={userMenuOpen}
+          onOpenChange={setUserMenuOpen}
+          disabled={loggingOut}
+          autoFocus
+        >
           <button
             type="button"
             className="admin-user-menu"
-            aria-label={`${displayName}，打开用户菜单`}
+            aria-label={loggingOut ? '正在退出' : `${displayName}，打开用户菜单`}
+            aria-haspopup="menu"
+            aria-expanded={userMenuOpen}
+            aria-busy={loggingOut}
+            disabled={loggingOut}
           >
             <Space>
-              <span className="admin-user-name">{displayName}</span>
-              <UserOutlined />
-              <DownOutlined />
+              <span className="admin-user-name">{loggingOut ? '正在退出' : displayName}</span>
+              <UserOutlined aria-hidden="true" />
+              {loggingOut
+                ? <LoadingOutlined aria-hidden="true" />
+                : <DownOutlined className="admin-user-chevron" aria-hidden="true" />}
             </Space>
           </button>
         </Dropdown>

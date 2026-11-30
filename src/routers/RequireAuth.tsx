@@ -1,10 +1,12 @@
 import React from "react";
-import { Navigate } from "react-router-dom";
+import { Navigate, useLocation } from "react-router-dom";
 import { useLocalStorageState } from "ahooks";
 
+import { loginPath } from "@/utils/navigation";
 import { loginResponse, UserApi } from "@/utils/apis/user";
 
 const RequireAuth: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const location = useLocation();
   const [user] = useLocalStorageState<loginResponse>("user");
   const [destination, setDestination] = React.useState<string>();
   const [statusError, setStatusError] = React.useState(false);
@@ -36,7 +38,7 @@ const RequireAuth: React.FC<{ children: React.ReactNode }> = ({ children }) => {
       { children }
     </div>
   ) : (
-    <Navigate to={destination!} replace />
+    <Navigate to={destination === '/admin/login' ? loginPath(location) : destination!} replace />
   )
 }
 

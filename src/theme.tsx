@@ -9,11 +9,21 @@ import {
 import { myLocale } from '@/utils/config';
 import { AdminThemeContext, type AdminTheme } from '@/themeContext';
 
+const motionEase = 'var(--admin-motion-ease)';
 const sharedTheme: ThemeConfig = {
   token: {
     borderRadius: 8,
     borderRadiusLG: 14,
     controlHeight: 36,
+    motionDurationFast: 'var(--admin-motion-fast)',
+    motionDurationMid: 'var(--admin-motion-standard)',
+    motionDurationSlow: 'var(--admin-motion-standard)',
+    motionEaseInOut: motionEase,
+    motionEaseOut: motionEase,
+    motionEaseInOutCirc: motionEase,
+    motionEaseOutCirc: motionEase,
+    motionEaseInQuint: motionEase,
+    motionEaseOutQuint: motionEase,
     fontFamily: "-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
   },
   components: {
@@ -24,6 +34,7 @@ const sharedTheme: ThemeConfig = {
 
 const getTheme = (theme: AdminTheme): ThemeConfig => {
   const dark = theme === 'dark';
+  const secondaryText = dark ? '#a8b6af' : '#66747f';
   return {
     ...sharedTheme,
     algorithm: dark ? antdTheme.darkAlgorithm : antdTheme.defaultAlgorithm,
@@ -36,7 +47,8 @@ const getTheme = (theme: AdminTheme): ThemeConfig => {
       colorWarning: dark ? '#d9ad5e' : '#b88735',
       colorError: dark ? '#e47a67' : '#b74a35',
       colorText: dark ? '#ecf3ef' : '#17212b',
-      colorTextSecondary: dark ? '#a8b6af' : '#66747f',
+      colorTextSecondary: secondaryText,
+      colorTextPlaceholder: secondaryText,
       colorBgLayout: dark ? '#0f1512' : '#f6f8f4',
       colorBgContainer: dark ? '#18211c' : '#fffdfa',
       colorBgElevated: dark ? '#202b25' : '#fffdfa',

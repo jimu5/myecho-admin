@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect } from 'react';
 import dayjs from 'dayjs';
 import Vditor from 'vditor';
-import { useParams, useNavigate } from 'react-router-dom';
-import { useLocalStorageState, useSafeState } from 'ahooks';
+import { useBlocker, useParams, useNavigate } from 'react-router-dom';
+import { useSafeState } from 'ahooks';
 import {
   Layout,
   Card,
@@ -46,8 +46,10 @@ import { myLocale } from '@/utils/config';
 import { MosAPI, File } from '@/utils/apis/mos';
 import { isAssetTypeAnImage } from '@/utils/image_tool';
 import { useAdminTheme } from '@/themeContext';
+import { getAuthHeaders, getCurrentUser } from '@/utils/myaxios';
+import { useLogoutGuard } from '@/components/Main/logoutGuard';
 
-import ArticleLocalCache from '../articleEditCache';
+import { currentDraft, draftStorageKeys, hasLegacyDraft, recoverLegacyDraft } from './draftStorage';
 import s from './index.module.scss';
 import './index.scss';
 
@@ -68,52 +70,103 @@ const isMediaImage = (file: File) => isAssetTypeAnImage(getFileExtension(file));
 const getErrorMessage = (error: any) =>
   error?.response?.data?.msg || error?.msg || error?.message || '请稍后重试';
 
-const ArticleWrite: React.FC = () => {
+const ArticleWrite: React.FC<{ article_id?: number }> = ({ article_id }) => {
   const navigate = useNavigate();
   const { theme } = useAdminTheme();
-  const { id } = useParams();
-  const article_id = id ? parseInt(id) : undefined;
   const [vditor, setVd] = React.useState<Vditor>();
+  const [canSwitchEditor, setCanSwitchEditor] = React.useState(false);
+  const editorRef = React.useRef<Vditor | null>(null);
+  const plainEditor = React.useRef<HTMLTextAreaElement>(null);
+  const plainChosen = React.useRef(false);
+  const titleInput = React.useRef<HTMLInputElement>(null);
+  const lastField = React.useRef<HTMLElement | null>(null);
+  const restoreFieldFocus = React.useRef(false);
+  const richVisible = React.useRef(false);
+  const [editorAccount] = React.useState<string>(() => getCurrentUser().name || '');
+  const [draftKeys] = React.useState(() => draftStorageKeys(editorAccount));
+  const [accountChanged, setAccountChanged] = useSafeState(false);
+  const draftTimer = React.useRef<number | undefined>(undefined);
+  const [draft] = React.useState(() => currentDraft(article_id ? null : draftKeys));
+  const [legacyAvailable, setLegacyAvailable] = React.useState(() => !article_id && hasLegacyDraft(draftKeys));
+  const body = React.useRef(draft.body);
+  const active = React.useRef(true);
+  const dirtyRef = React.useRef(false);
+  const logoutGuard = useLogoutGuard();
+  const logoutDecision = React.useRef<((leave: boolean) => void) | null>(null);
+  const [confirmLogout, setConfirmLogout] = React.useState(false);
   const [tagData, setTagData] = useSafeState<tag[]>([]);
   const [categoryTree, setCategoryTree] = useSafeState([]);
   const [dirty, setDirty] = useSafeState(false);
   const [lastEditedAt, setLastEditedAt] = useSafeState<string>();
   const [articleLoading, setArticleLoading] = useSafeState(Boolean(article_id));
   const [articleLoadError, setArticleLoadError] = useSafeState('');
-  const [saving, setSaving] = useSafeState(false);
+  const [saving, setSaving] = useSafeState<'draft' | 'publish' | 'restore' | null>(null);
   const savingRef = React.useRef(false);
+  const saved = React.useRef(false);
   const [previewOpen, setPreviewOpen] = useSafeState(false);
   const [mediaOpen, setMediaOpen] = useSafeState(false);
   const [mediaKeyword, setMediaKeyword] = useSafeState('');
   const [mediaFiles, setMediaFiles] = useSafeState<File[]>([]);
   const [mediaLoading, setMediaLoading] = useSafeState(false);
+  const [mediaError, setMediaError] = useSafeState('');
+  const mediaRequest = React.useRef(0);
   const [mediaTotal, setMediaTotal] = useSafeState(0);
-  const [mediaPage, setMediaPage] = useSafeState({ current: 1, pageSize: 20 });
+  const [mediaPage, setMediaPage] = useSafeState({ current: 1, pageSize: 20, name: '' });
   const [revisionOpen, setRevisionOpen] = useSafeState(false);
   const [revisions, setRevisions] = useSafeState<articleRevision[]>([]);
   const [revisionsLoading, setRevisionsLoading] = useSafeState(false);
-  const [articleEditCache, setArticleEditCache] =
-    useLocalStorageState<ArticleLocalCache>('articleEditCache', {
-      defaultValue: { status: 1, visibility: 1, type: 1, content_format: 'markdown' },
-    });
+  const [articleEditCache, setArticleEditCache] = useSafeState(draft.metadata);
   const [articleDetail, setArticleDetail] = useSafeState<article | undefined>();
+  const [savedStatus, setSavedStatus] = useSafeState<number>();
 
-  const getEditArticle = () => {
-    if (articleDetail) {
-      return articleDetail;
+  const getEditArticle = () => article_id ? articleDetail : articleEditCache;
+  const articleUnavailable = Boolean(article_id && (!articleDetail || articleLoading || articleLoadError));
+  const blocker = useBlocker(({ currentLocation, nextLocation }) => {
+    if (saved.current) return false;
+    if (nextLocation.pathname === '/admin/login' && nextLocation.state?.loggedOut === true) return false;
+    return (dirtyRef.current || savingRef.current) && currentLocation.pathname !== nextLocation.pathname;
+  });
+
+  useEffect(() => {
+    if (!logoutGuard) return;
+    logoutGuard.current = () => {
+      if (!dirtyRef.current && !savingRef.current) return true;
+      return new Promise<boolean>((resolve) => {
+        logoutDecision.current = resolve;
+        setConfirmLogout(true);
+      });
+    };
+    return () => {
+      logoutGuard.current = null;
+      logoutDecision.current?.(false);
+    };
+  }, [logoutGuard]);
+
+  const resolveLeave = (leave: boolean) => {
+    if (leave && savingRef.current) return;
+    restoreFieldFocus.current = !leave;
+    if (logoutDecision.current) {
+      logoutDecision.current(leave);
+      logoutDecision.current = null;
+      setConfirmLogout(false);
+    } else if (blocker.state === 'blocked') {
+      if (leave) blocker.proceed();
+      else blocker.reset();
     }
-    return articleEditCache;
   };
 
   const getContentFormat = () => getEditArticle()?.content_format || 'markdown';
 
-  const getEditorContent = () => vditor?.getValue() || '';
+  const getEditorContent = () => vditor ? vditor.getValue() : body.current;
 
   const getPreviewHTML = () => {
     if (getContentFormat() === 'html') {
       return getEditorContent();
     }
-    return (vditor as any)?.getHTML?.() || getEditorContent();
+    if (vditor) return vditor.getHTML();
+    const text = document.createElement('pre');
+    text.textContent = body.current;
+    return text.outerHTML;
   };
 
   const getPreviewDocument = () => `<!doctype html>
@@ -132,20 +185,80 @@ const ArticleWrite: React.FC = () => {
 </html>`;
 
   const markEdited = () => {
+    if (savingRef.current || saved.current) return;
+    dirtyRef.current = true;
     setDirty(true);
     setLastEditedAt(dayjs().format('HH:mm:ss'));
   };
 
   const setEditArticle = (values: any) => {
+    if (articleUnavailable || savingRef.current) return;
     markEdited();
     if (articleDetail) {
       setArticleDetail({ ...articleDetail, ...values });
       return;
-    };
-    setArticleEditCache({ ...articleEditCache, ...values });
+    }
+    const metadata = { ...articleEditCache, ...values };
+    setArticleEditCache(metadata);
+    if (draftKeys) {
+      try { localStorage.setItem(draftKeys.metadata, JSON.stringify(metadata)); } catch {
+        // Keep the in-memory draft available when browser storage is full.
+      }
+    }
   };
 
-  const loadArticle = useCallback(async (editor: Vditor) => {
+  const replaceBody = useCallback((value: string) => {
+    body.current = value;
+    if (plainEditor.current) plainEditor.current.value = value;
+    editorRef.current?.setValue(value, true);
+  }, []);
+
+  const cacheBody = useCallback((value: string) => {
+    if (article_id || !draftKeys) return;
+    try {
+      localStorage.setItem(draftKeys.body, value);
+    } catch {
+      // The navigation guard also protects edits when browser storage is unavailable.
+    }
+  }, [article_id, draftKeys]);
+
+  const checkAccount = useCallback(() => {
+    const session = getCurrentUser();
+    const matches = Boolean(editorAccount && session.token && session.name === editorAccount);
+    setAccountChanged(!matches);
+    if (!matches && dirtyRef.current && !saved.current) {
+      cacheBody(richVisible.current && editorRef.current ? editorRef.current.getValue() : body.current);
+    }
+    return matches;
+  }, [cacheBody, editorAccount, setAccountChanged]);
+
+  useEffect(() => {
+    const syncAccount = (event: StorageEvent) => {
+      if (event.key === 'user' || event.key === null) checkAccount();
+    };
+    checkAccount();
+    window.addEventListener('storage', syncAccount);
+    window.addEventListener('focus', checkAccount);
+    return () => {
+      window.removeEventListener('storage', syncAccount);
+      window.removeEventListener('focus', checkAccount);
+    };
+  }, [checkAccount]);
+
+  const recoverDraft = () => {
+    if (!draftKeys || dirtyRef.current || !checkAccount()) return;
+    try {
+      const restored = recoverLegacyDraft(draftKeys);
+      setArticleEditCache(restored.metadata);
+      replaceBody(restored.body);
+      setLegacyAvailable(false);
+      markEdited();
+    } catch (error) {
+      notification.error({ message: '旧版草稿恢复失败', description: getErrorMessage(error) });
+    }
+  };
+
+  const loadArticle = useCallback(async () => {
     if (!article_id) {
       return;
     }
@@ -154,20 +267,16 @@ const ArticleWrite: React.FC = () => {
     setArticleDetail(undefined);
     try {
       const data = await ArticleApi.get_no_read(article_id) as any;
+      if (!active.current) return;
       setArticleDetail(data);
-      editor.setValue(data?.detail?.content || '');
+      setSavedStatus(data.status);
+      replaceBody(data?.detail?.content || '');
     } catch (error) {
-      setArticleLoadError(getErrorMessage(error));
+      if (active.current) setArticleLoadError(getErrorMessage(error));
     } finally {
-      setArticleLoading(false);
+      if (active.current) setArticleLoading(false);
     }
-  }, [article_id, setArticleDetail, setArticleLoadError, setArticleLoading]);
-
-  const fillArticle = useCallback((editor: Vditor) => {
-    if (article_id) {
-      void loadArticle(editor);
-    }
-  }, [article_id, loadArticle]);
+  }, [article_id, replaceBody, setArticleDetail, setArticleLoadError, setArticleLoading, setSavedStatus]);
 
   const buildTree = useCallback(
     (data: any) => {
@@ -197,8 +306,8 @@ const ArticleWrite: React.FC = () => {
     [setCategoryTree]
   );
 
-  const saveArticle = useCallback(async (override: Partial<articleRequest> = {}) => {
-    if (savingRef.current) {
+  const saveArticle = async (status: number) => {
+    if (savingRef.current || saved.current || !checkAccount()) {
       return;
     }
     if (article_id && (!articleDetail || articleLoading || articleLoadError)) {
@@ -208,47 +317,71 @@ const ArticleWrite: React.FC = () => {
     let data: articleRequest = {
       content: getEditorContent(),
       content_format: getContentFormat(),
-      ...override,
+      status,
     };
     savingRef.current = true;
-    setSaving(true);
+    setSaving(status === 4 ? 'draft' : 'publish');
     try {
       if (article_id) {
         const tag_uids = articleDetail?.tags?.map((item) => item.uid) || [];
-        data = { ...data, ...articleDetail, tag_uids, ...override };
-        await ArticleApi.patch(article_id, data);
+        data = { ...articleDetail, ...data, tag_uids };
+        await ArticleApi.patch(article_id, data, editorAccount);
         notification.success({ message: '更新成功' });
-        setDirty(false);
-        navigate('/admin/article/all');
       } else {
         const tag_uids = articleEditCache.tags?.map((item) => item.uid) || [];
-        data = { ...data, ...articleEditCache, tag_uids, ...override };
-        await ArticleApi.create(data);
+        data = { ...articleEditCache, ...data, tag_uids };
+        cacheBody(data.content || '');
+        await ArticleApi.create(data, editorAccount);
+        window.clearTimeout(draftTimer.current);
+        if (draftKeys && checkAccount()) {
+          try {
+            localStorage.removeItem(draftKeys.metadata);
+            localStorage.removeItem(draftKeys.body);
+          } catch {
+            notification.warning({ message: '浏览器未能清理本地草稿' });
+          }
+        }
         notification.success({ message: '保存成功' });
-        localStorage.removeItem("articleEditCache");
-        vditor?.setValue('');
-        setDirty(false);
+      }
+      dirtyRef.current = false;
+      saved.current = true;
+      setDirty(false);
+      if (active.current && checkAccount()) {
         navigate('/admin/article/all');
+      } else {
+        savingRef.current = false;
+        setSaving(null);
       }
     } catch (error) {
+      checkAccount();
       notification.error({
         message: article_id ? '更新失败' : '保存失败',
         description: getErrorMessage(error),
       });
     } finally {
-      savingRef.current = false;
-      setSaving(false);
+      if (!saved.current) {
+        savingRef.current = false;
+        setSaving(null);
+      }
     }
-  }, [articleDetail, articleEditCache, article_id, articleLoadError, articleLoading, navigate, setDirty, setSaving, vditor])
+  };
 
-  const loadMediaFiles = useCallback((name = '', current = 1, pageSize = 20) => {
+  const loadMediaFiles = async (name = '', current = 1, pageSize = 20) => {
+    const version = ++mediaRequest.current;
+    setMediaPage({ current, pageSize, name });
     setMediaLoading(true);
-    MosAPI.getList(current, pageSize, name).then((data: any) => {
+    setMediaError('');
+    try {
+      const data: any = await MosAPI.getList(current, pageSize, name);
+      if (version !== mediaRequest.current) return;
       setMediaFiles(data.data || []);
       setMediaTotal(data.total || 0);
-      setMediaPage({ current, pageSize });
-    }).finally(() => setMediaLoading(false));
-  }, [setMediaFiles, setMediaLoading, setMediaPage, setMediaTotal]);
+    } catch (error) {
+      if (version === mediaRequest.current) setMediaError(getErrorMessage(error));
+    } finally {
+      if (version === mediaRequest.current) setMediaLoading(false);
+    }
+  };
 
   const openMediaLibrary = () => {
     setMediaOpen(true);
@@ -260,7 +393,14 @@ const ArticleWrite: React.FC = () => {
     const markdown = isMediaImage(file)
       ? `![${imageAlt}](${file.url})`
       : `[${file.full_name}](${file.url})`;
-    (vditor as any)?.insertValue?.(markdown);
+    if (vditor) {
+      vditor.insertValue(markdown);
+    } else if (plainEditor.current) {
+      const input = plainEditor.current;
+      input.setRangeText(markdown, input.selectionStart, input.selectionEnd, 'end');
+      replaceBody(input.value);
+      cacheBody(input.value);
+    }
     markEdited();
     setMediaOpen(false);
   };
@@ -285,41 +425,80 @@ const ArticleWrite: React.FC = () => {
   };
 
   const restoreRevision = (revision: articleRevision) => {
-    if (!article_id) {
+    if (!article_id || !checkAccount()) {
       return;
     }
     Modal.confirm({
       title: '恢复这个版本？',
-      content: `${dayjs(revision.created_at).format('YYYY-MM-DD HH:mm')} · ${revision.title}`,
+      content: <>
+        <p>{dayjs(revision.created_at).format('YYYY-MM-DD HH:mm')} · {revision.title}</p>
+        {dirtyRef.current && <p>恢复后将替换当前未保存的修改。</p>}
+      </>,
+      autoFocusButton: 'cancel',
       okText: '恢复',
       cancelText: '取消',
       onOk: async () => {
+        if (savingRef.current || !checkAccount()) return;
+        savingRef.current = true;
+        setSaving('restore');
         try {
-          const restored = await ArticleApi.restoreRevision(article_id, revision.id);
+          const restored = await ArticleApi.restoreRevision(article_id, revision.id, editorAccount);
+          if (!active.current) return;
+          if (!checkAccount()) {
+            notification.success({ message: '原账号的文章版本已恢复，当前编辑内容仍保留在此页' });
+            return;
+          }
           setArticleDetail(restored);
-          vditor?.setValue(restored?.detail?.content || '');
+          setSavedStatus(restored.status);
+          replaceBody(restored?.detail?.content || '');
+          dirtyRef.current = false;
           setDirty(false);
           notification.success({ message: '版本已恢复' });
           await loadRevisions();
         } catch (error) {
+          checkAccount();
           notification.error({ message: '恢复失败', description: getErrorMessage(error) });
+        } finally {
+          savingRef.current = false;
+          setSaving(null);
         }
       },
     });
   };
 
   useEffect(() => {
-    const useCache = Boolean(!article_id);
+    active.current = true;
+    let disposed = false;
+    void loadArticle();
     const vditor = new Vditor('vditor', {
       height: Math.max(520, window.innerHeight - 280),
       after: () => {
-        setVd(vditor);
-        fillArticle(vditor);
+        if (disposed) {
+          vditor.destroy();
+          return;
+        }
+        editorRef.current = vditor;
+        vditor.setValue(body.current, true);
+        if (plainChosen.current) {
+          setCanSwitchEditor(true);
+        } else {
+          richVisible.current = true;
+          setVd(vditor);
+        }
       },
-      cache: { enable: useCache },
-      upload: vditorUploadOptions,
-      input: () => {
+      cache: { enable: false },
+      upload: {
+        ...vditorUploadOptions,
+        validate: () => checkAccount() || '请切回原账号后再上传文件',
+        setHeaders: () => {
+          const session = getCurrentUser();
+          return session.name === editorAccount ? getAuthHeaders(session) : {};
+        },
+      },
+      input: (value) => {
+        if (disposed || savingRef.current || !richVisible.current) return;
         markEdited();
+        cacheBody(value);
       },
     });
     const editorElement = document.getElementById('vditor');
@@ -331,20 +510,33 @@ const ArticleWrite: React.FC = () => {
       );
     };
     syncEditorViewport();
+    const persistBody = () => {
+      window.clearTimeout(draftTimer.current);
+      if (!article_id && dirtyRef.current) {
+        cacheBody(editorRef.current && richVisible.current
+          ? editorRef.current.getValue() : body.current);
+      }
+    };
+    window.addEventListener('pagehide', persistBody);
     window.addEventListener('resize', syncEditorViewport);
     visualViewport?.addEventListener('resize', syncEditorViewport);
     TagApi.getList().then((data) => {
       setTagData(data);
-    });
+    }).catch(() => undefined);
     CategoryApi.getArticleList().then((data) => {
       buildTree(data);
-    });
+    }).catch(() => undefined);
     return () => {
+      persistBody();
+      disposed = true;
+      active.current = false;
+      window.removeEventListener('pagehide', persistBody);
       window.removeEventListener('resize', syncEditorViewport);
       visualViewport?.removeEventListener('resize', syncEditorViewport);
-      vditor.destroy();
+      editorRef.current?.destroy();
+      editorRef.current = null;
     };
-  }, [fillArticle, article_id, setTagData, buildTree]);
+  }, [loadArticle, article_id, setTagData, buildTree, cacheBody, checkAccount, editorAccount]);
 
   useEffect(() => {
     vditor?.setTheme(
@@ -354,19 +546,21 @@ const ArticleWrite: React.FC = () => {
   }, [theme, vditor]);
 
   useEffect(() => {
+    if (!dirty && !saving) return;
     const beforeUnload = (event: BeforeUnloadEvent) => {
-      if (!dirty) {
-        return;
-      }
+      if (saved.current || (!dirtyRef.current && !savingRef.current)) return;
       event.preventDefault();
       event.returnValue = '';
     };
     window.addEventListener('beforeunload', beforeUnload);
     return () => window.removeEventListener('beforeunload', beforeUnload);
-  }, [dirty]);
+  }, [dirty, saving]);
 
   const currentStatus = getEditArticle()?.status || 1;
-  const scheduled = isScheduledArticle(getEditArticle());
+  const publishStatus = currentStatus === 2 ? 2 : 1;
+  const scheduled = isScheduledArticle({ status: publishStatus, post_time: getEditArticle()?.post_time });
+  const previouslyPublished = savedStatus === 1 || savedStatus === 2;
+  const publishLabel = scheduled ? '定时发布' : previouslyPublished ? '保存更改' : '立即发布';
   const legacyStatus = !articlePublishStatus.has(currentStatus);
 
   return (
@@ -374,7 +568,6 @@ const ArticleWrite: React.FC = () => {
       <div className="admin-page-header">
         <div>
           <h1 className="admin-page-title">{article_id ? '编辑文章' : '撰写新文章'}</h1>
-          <p className="admin-page-subtitle">沉浸写作，保存草稿，预览内容，并从媒体库插入素材。</p>
         </div>
       </div>
       {article_id && articleLoading && (
@@ -383,42 +576,62 @@ const ArticleWrite: React.FC = () => {
       {article_id && articleLoadError && (
         <div className={s.articleLoadError} role="alert">
           <span>文章加载失败：{articleLoadError}</span>
-          <Button disabled={!vditor || articleLoading} onClick={() => vditor && void loadArticle(vditor)}>
+          <Button disabled={articleLoading} onClick={() => void loadArticle()}>
             重试
           </Button>
+        </div>
+      )}
+      {accountChanged && !saved.current && !revisionOpen && (
+        <div className={s.articleLoadError} role="alert">
+          登录账号已变化。当前内容仍保留在此页，请切回原账号后再保存。
+        </div>
+      )}
+      {saved.current && !saving && (
+        <div className={s.articleLoadState} role="status">
+          <span>文章已保存到原账号，此页内容仍保留。</span>
+          <Button onClick={() => navigate('/admin/article/all')}>返回文章列表</Button>
+        </div>
+      )}
+      {legacyAvailable && !dirty && !accountChanged && (
+        <div className={s.articleLoadState}>
+          <span>此浏览器留有一份未记录所属账号的旧版草稿。</span>
+          <Button onClick={recoverDraft}>恢复旧版草稿到当前账号</Button>
         </div>
       )}
       <div className={s.primaryActions}>
         <button
           className={s.savePost}
-          disabled={saving || Boolean(article_id && (!articleDetail || articleLoading || articleLoadError))}
-          aria-busy={saving}
-          onClick={() => {
-            void saveArticle({ status: 4 });
-          }}>
-          {saving ? '保存中...' : '保存草稿'}
+          disabled={Boolean(saving) || saved.current || articleUnavailable || accountChanged}
+          aria-busy={saving === 'draft'}
+          onClick={() => void saveArticle(4)}>
+          {saving === 'draft' ? '正在保存草稿…' : previouslyPublished ? '转为草稿' : '保存草稿'}
         </button>
         <button
           className={s.postSubmit}
-          disabled={saving || Boolean(article_id && (!articleDetail || articleLoading || articleLoadError))}
-          aria-busy={saving}
-          onClick={() => void saveArticle({ status: currentStatus === 2 ? 2 : 1 })}>
-          {saving ? '保存中...' : scheduled ? '定时发布' : '立即发布'}
+          disabled={Boolean(saving) || saved.current || articleUnavailable || accountChanged}
+          aria-busy={saving === 'publish'}
+          onClick={() => void saveArticle(publishStatus)}>
+          {saving === 'publish' ? '正在保存…' : publishLabel}
         </button>
       </div>
-    <Layout className={s.writeLayout}>
+    <Layout
+      className={s.writeLayout}
+      inert={Boolean(saving) || saved.current || articleUnavailable || accountChanged}
+      onFocusCapture={(event) => { lastField.current = event.target as HTMLElement; }}
+    >
       <Content className={s.content}>
         <input
+          ref={titleInput}
           placeholder="添加标题"
+          aria-label="文章标题"
           className={s.articleTitle}
-          value={
-            articleDetail ? articleDetail.title : articleEditCache.title
-          }
+          value={getEditArticle()?.title || ''}
           onChange={(event) => {
             setEditArticle({ title: event.target.value });
           }}></input>
         <input
           placeholder="自定义链接 slug"
+          aria-label="自定义链接 slug"
           className={s.articleSlug}
           value={getEditArticle()?.slug || ''}
           onChange={(event) => {
@@ -474,15 +687,45 @@ const ArticleWrite: React.FC = () => {
             onChange={(event) => setEditArticle({ share_image: event.target.value })}
           />
         </section>
-        <div id="vditor" className="vditor" />
+        <textarea
+          ref={plainEditor}
+          aria-label="文章正文"
+          className={s.plainEditor}
+          placeholder="输入文章正文"
+          defaultValue={draft.body}
+          hidden={Boolean(vditor)}
+          onFocus={() => { plainChosen.current = true; }}
+          onChange={(event) => {
+            plainChosen.current = true;
+            body.current = event.target.value;
+            markEdited();
+            if (!article_id) {
+              window.clearTimeout(draftTimer.current);
+              draftTimer.current = window.setTimeout(() => cacheBody(body.current), 400);
+            }
+          }}
+        />
+        <div hidden={!vditor} onInputCapture={markEdited}>
+          <div id="vditor" className="vditor" />
+        </div>
         <Space wrap style={{ marginTop: 12 }}>
           <Button onClick={() => setPreviewOpen(true)}>预览</Button>
           <Button onClick={openMediaLibrary}>媒体库</Button>
           {article_id && <Button onClick={openRevisionHistory}>版本历史</Button>}
           <span className={s.autoSaveText}>
             {lastEditedAt ? `最近编辑 ${lastEditedAt}` : '等待编辑'}
-            {dirty ? ' · 有未发布改动' : ''}
+            {dirty ? ' · 有未保存修改' : ''}
           </span>
+          {canSwitchEditor && !vditor && getContentFormat() === 'markdown' && (
+            <Button onClick={() => {
+              const editor = editorRef.current;
+              if (!editor) return;
+              editor.setValue(body.current, true);
+              richVisible.current = true;
+              setVd(editor);
+              requestAnimationFrame(() => { if (editorRef.current === editor) editor.focus(); });
+            }}>使用 Markdown 编辑器</Button>
+          )}
         </Space>
       </Content>
       <Sider
@@ -518,9 +761,8 @@ const ArticleWrite: React.FC = () => {
                 <span>状态：</span>
                 <Select
                   style={{ width: '60%' }}
-                  value={
-                    articleDetail ? articleDetail.status : articleEditCache.status
-                  }
+                  aria-label="文章状态"
+                  value={currentStatus}
                   onChange={(value) => {
                     setEditArticle({ status: value });
                   }}>
@@ -571,6 +813,7 @@ const ArticleWrite: React.FC = () => {
                 <span>{scheduled ? '定时发布时间' : '发布时间'}</span>
                 <DatePicker
                   showTime
+                  aria-label="发布时间"
                   format="YYYY-MM-DDTHH:mm:ssZ"
                   locale={myLocale.DatePicker}
                   value={getEditArticle()?.post_time ? dayjs(getEditArticle()?.post_time) : null}
@@ -584,11 +827,8 @@ const ArticleWrite: React.FC = () => {
               <CommentOutlined />
               <span>是否允许评论</span>
               <Switch
-                checked={Boolean(
-                  articleDetail
-                    ? articleDetail.is_allow_comment
-                    : articleEditCache?.is_allow_comment
-                )}
+                aria-label="允许评论"
+                checked={Boolean(getEditArticle()?.is_allow_comment)}
                 onChange={(checked) => {
                   setEditArticle({ is_allow_comment: checked });
                 }}
@@ -599,6 +839,7 @@ const ArticleWrite: React.FC = () => {
               <span>访问密码: </span>
               <input
                 placeholder="访问密码"
+                aria-label="访问密码"
                 type="password"
                 value={(getEditArticle() as any)?.password || ''}
                 onChange={(event) => {
@@ -620,12 +861,13 @@ const ArticleWrite: React.FC = () => {
               <TagsOutlined />
               <span>标签: </span>
               <Select
+                aria-label="标签"
                 loading={articleLoading}
                 showSearch
                 allowClear
                 mode="multiple"
                 style={{ width: '100%' }}
-                value={Array.from(getEditArticle().tags || [], (tag) =>
+                value={Array.from(getEditArticle()?.tags || [], (tag) =>
                   String(tag.uid)
                 )}
                 onChange={(value) => {
@@ -645,6 +887,7 @@ const ArticleWrite: React.FC = () => {
               <span>分类: </span>
               <br />
               <TreeSelect
+                aria-label="分类"
                 value={getEditArticle()?.category_uid || null}
                 treeData={categoryTree}
                 style={{ width: '100%' }}
@@ -661,13 +904,14 @@ const ArticleWrite: React.FC = () => {
         onCancel={() => setRevisionOpen(false)}
         footer={null}
         width={680}>
+        {accountChanged && <p role="alert">登录账号已变化，请切回原账号后再恢复版本。</p>}
         <List
           loading={revisionsLoading}
           dataSource={revisions}
           locale={{ emptyText: '暂无历史版本；下次保存时会保留当前版本。' }}
           renderItem={(revision) => (
             <List.Item actions={[
-              <Button type="link" onClick={() => restoreRevision(revision)}>恢复</Button>,
+              <Button type="link" disabled={accountChanged} onClick={() => restoreRevision(revision)}>恢复</Button>,
             ]}>
               <List.Item.Meta
                 title={revision.title || '未命名版本'}
@@ -687,14 +931,17 @@ const ArticleWrite: React.FC = () => {
           title="文章预览内容"
           className={s.previewFrame}
           sandbox=""
-          srcDoc={getPreviewDocument()}
+          srcDoc={previewOpen ? getPreviewDocument() : undefined}
         />
       </Modal>
       <Modal
         title="媒体库"
         className="admin-media-modal"
         open={mediaOpen}
-        onCancel={() => setMediaOpen(false)}
+        onCancel={() => {
+          mediaRequest.current += 1;
+          setMediaOpen(false);
+        }}
         footer={null}
         width={760}>
         <Input.Search
@@ -708,7 +955,10 @@ const ArticleWrite: React.FC = () => {
             loadMediaFiles(value, 1, mediaPage.pageSize);
           }}
         />
-        <List
+        {mediaError ? <div role="alert" className={s.articleLoadError}>
+          <span>媒体库加载失败：{mediaError}</span>
+          <Button onClick={() => void loadMediaFiles(mediaPage.name, mediaPage.current, mediaPage.pageSize)}>重试</Button>
+        </div> : <List
           loading={mediaLoading}
           dataSource={mediaFiles}
           grid={{ gutter: 12, xs: 1, sm: 2, md: 3 }}
@@ -717,11 +967,11 @@ const ArticleWrite: React.FC = () => {
             current: mediaPage.current,
             pageSize: mediaPage.pageSize,
             showSizeChanger: true,
-            onChange: (current, pageSize) => loadMediaFiles(mediaKeyword, current, pageSize),
+            onChange: (current, pageSize) => loadMediaFiles(mediaPage.name, current, pageSize),
           }}
           renderItem={(file) => (
             <List.Item>
-              <button className={s.mediaItem} type="button" onClick={() => insertMedia(file)}>
+              <button className={s.mediaItem} type="button" disabled={mediaLoading} onClick={() => insertMedia(file)}>
                 {isMediaImage(file) ? (
                   <Image src={file.url} preview={false} />
                 ) : (
@@ -731,11 +981,38 @@ const ArticleWrite: React.FC = () => {
               </button>
             </List.Item>
           )}
-        />
+        />}
       </Modal>
     </Layout>
+    <Modal
+      wrapClassName="article-leave-confirmation"
+      title={saving ? '正在保存文章' : confirmLogout ? '退出当前账号？' : '离开文章编辑页？'}
+      open={blocker.state === 'blocked' || confirmLogout}
+      okText={confirmLogout ? '确认退出' : article_id ? '放弃修改并离开' : '离开编辑页'}
+      cancelText="继续编辑"
+      cancelButtonProps={{ autoFocus: true }}
+      okButtonProps={{ danger: Boolean(article_id), disabled: Boolean(saving) }}
+      onOk={() => resolveLeave(true)}
+      onCancel={() => resolveLeave(false)}
+      afterClose={() => {
+        if (!restoreFieldFocus.current) return;
+        restoreFieldFocus.current = false;
+        const focused = document.activeElement as HTMLElement | null;
+        if (!focused || focused === document.body || !focused.isConnected
+          || focused.closest('.article-leave-confirmation, .admin-nav-drawer:not(.ant-drawer-open), [inert], [hidden]')) {
+          const last = lastField.current;
+          const target = last?.isConnected && last.getClientRects().length ? last : titleInput.current;
+          (target ?? document.getElementById('admin-content'))?.focus({ preventScroll: true });
+        }
+      }}
+    >
+      {saving ? '请等待本次操作完成。' : '当前修改尚未保存到站点。'}
+    </Modal>
     </div>
   );
 };
 
-export default ArticleWrite;
+export default function ArticleWriteRoute() {
+  const { id } = useParams();
+  return <ArticleWrite key={id || 'new'} article_id={id ? Number(id) : undefined} />;
+}

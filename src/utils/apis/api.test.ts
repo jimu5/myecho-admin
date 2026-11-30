@@ -28,8 +28,8 @@ describe('ArticleApi', () => {
     ArticleApi.revisions(12);
     expect(mockedAxios.get).toHaveBeenCalledWith('/articles/12/revisions');
 
-    ArticleApi.restoreRevision(12, 4);
-    expect(mockedAxios.post).toHaveBeenCalledWith('/articles/12/revisions/4/restore');
+    ArticleApi.restoreRevision(12, 4, 'writer');
+    expect(mockedAxios.post).toHaveBeenCalledWith('/articles/12/revisions/4/restore', undefined, { expectedAccount: 'writer' });
   });
 });
 

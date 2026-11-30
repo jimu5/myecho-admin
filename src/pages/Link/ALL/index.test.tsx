@@ -4,8 +4,6 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import LinkALL from './index';
 import { LinkAPI } from '@/utils/apis/link';
 
-const { message } = require('antd');
-
 jest.mock('@/utils/apis/link', () => ({
   LinkAPI: {
     getAll: jest.fn(),
@@ -14,10 +12,10 @@ jest.mock('@/utils/apis/link', () => ({
   },
 }), { virtual: true });
 
-jest.mock('./modalCreate', () => ({ open, setOpen, okCallBack }: any) =>
+jest.mock('./modalCreate', () => ({ open, initialLink, setOpen, okCallBack }: any) =>
   open ? (
     <div role="dialog">
-      <span>mock create modal</span>
+      <span>{initialLink ? `editing ${initialLink.name}` : 'mock create modal'}</span>
       <button
         onClick={() => {
           okCallBack();
@@ -29,30 +27,6 @@ jest.mock('./modalCreate', () => ({ open, setOpen, okCallBack }: any) =>
     </div>
   ) : null
 );
-
-jest.mock('ahooks', () => {
-  const React = require('react');
-
-  return {
-    useSafeState: React.useState,
-    useRequest: (service: any) => {
-      const serviceRef = React.useRef(service);
-      const [loading, setLoading] = React.useState(true);
-      serviceRef.current = service;
-
-      const runAsync = React.useCallback(() => {
-        setLoading(true);
-        return Promise.resolve(serviceRef.current()).finally(() => setLoading(false));
-      }, []);
-
-      React.useEffect(() => {
-        runAsync();
-      }, [runAsync]);
-
-      return { runAsync, loading };
-    },
-  };
-});
 
 jest.mock('antd', () => ({
   Button: ({ children, onClick }: any) => <button onClick={onClick}>{children}</button>,
@@ -66,10 +40,7 @@ jest.mock('antd', () => ({
   message: {
     success: jest.fn(),
   },
-}));
-
-jest.mock('@ant-design/pro-table', () => ({
-  EditableProTable: ({ columns, value, editable, loading, scroll }: any) => {
+  Table: ({ columns, dataSource, loading, scroll }: any) => {
     const actionColumn = columns.find((column: any) => column.key === 'actions');
 
     return (
@@ -78,17 +49,10 @@ jest.mock('@ant-design/pro-table', () => ({
         data-loading={loading ? 'true' : 'false'}
         data-scroll-x={scroll?.x}
       >
-        {value.map((row: any) => (
+        {dataSource.map((row: any) => (
           <div key={row.id}>
             <span>{row.name}</span>
-            {actionColumn.render(null, row, 0, { startEditable: jest.fn() })}
-            <button
-              onClick={() =>
-                editable.onSave(row.id, { ...row, name: `${row.name} edited` }, row)
-              }
-            >
-              save {row.id}
-            </button>
+            {actionColumn.render(null, row)}
           </div>
         ))}
       </div>
@@ -170,27 +134,13 @@ describe('LinkALL', () => {
     expect(await screen.findByText('Rust')).toBeInTheDocument();
   });
 
-  test('saves edited link through LinkAPI.put', async () => {
-    let resolveSave: (value: unknown) => void = () => undefined;
-    (LinkAPI.put as jest.Mock).mockImplementationOnce(() => new Promise((resolve) => {
-      resolveSave = resolve;
-    }));
+  test('opens the selected link in its editor and reloads the list after saving', async () => {
     await renderLinkALL();
     await screen.findByText('Go');
 
-    fireEvent.click(screen.getByText('save 1'));
-
-    await waitFor(() =>
-      expect(LinkAPI.put).toHaveBeenCalledWith(1, {
-        ...links[0],
-        name: 'Go edited',
-      })
-    );
-    expect(message.success).not.toHaveBeenCalled();
-
-    await act(async () => resolveSave({}));
-
-    expect(message.success).toHaveBeenCalledWith('保存成功');
+    fireEvent.click(screen.getByRole('button', { name: '编辑' }));
+    expect(screen.getByRole('dialog')).toHaveTextContent('editing Go');
+    fireEvent.click(screen.getByText('modal ok'));
     await waitFor(() => expect(LinkAPI.getAll).toHaveBeenCalledTimes(2));
   });
 });
